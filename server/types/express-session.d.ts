@@ -1,5 +1,5 @@
 import 'express-session'
-import type { SessionUser } from '../domain/user.js'
+import type { AccessProfileKey, SessionUser } from '../domain/user.js'
 
 declare module 'express-session' {
   interface SessionData {
@@ -8,5 +8,6 @@ declare module 'express-session' {
     lastActivity?: number
     lastUserValidation?: number
     pageAccess?: string[]
+    accessProfiles?: AccessProfileKey[]
   }
 }

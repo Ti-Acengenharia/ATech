@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { Router } from 'express'
 import { z } from 'zod'
-import { requireAdmin, requireAuth } from '../auth.js'
+import { getUserAccessProfiles, requireAdmin, requireAuth } from '../auth.js'
 import { APP_TIMEZONE } from '../config.js'
 import { pool } from '../db.js'
 import { recordAuditLog } from '../services/audit-log.js'
@@ -220,8 +220,9 @@ router.use((req, res, next) => {
   }).catch(next)
 })
 
-router.get('/collaborators', async (_req, res, next) => {
+router.get('/collaborators', async (req, res, next) => {
   try {
+    const accessProfiles = await getUserAccessProfiles(req)
     const result = await pool.query(
       `SELECT c.id::text AS id, c.name, c.nickname, c.role, r.label AS role_label,
               COALESCE(c.cost_center, 'assistencia_tecnica') AS cost_center,
@@ -229,8 +230,10 @@ router.get('/collaborators', async (_req, res, next) => {
               CASE WHEN c.photo_content IS NOT NULL THEN '/api/collaborators/' || c.id || '/photo' END AS photo_url
        FROM collaborators c
        JOIN collaborator_roles r ON r.role_key = c.role
-       WHERE c.termination_date IS NULL OR c.termination_date > CURRENT_DATE
+       WHERE (c.termination_date IS NULL OR c.termination_date > CURRENT_DATE)
+         AND COALESCE(c.cost_center, 'assistencia_tecnica') = ANY($1::text[])
        ORDER BY lower(c.name), c.id`,
+      [accessProfiles],
     )
     res.json({ collaborators: result.rows })
   } catch (error) {
@@ -517,6 +520,15 @@ router.get('/', async (req, res, next) => {
     return
   }
   try {
+    const accessProfiles = await getUserAccessProfiles(req)
+    if (programmingType.data === 'post_work' && !accessProfiles.includes('pos_obra')) {
+      res.status(403).json({ error: 'Seu perfil de acesso não inclui a programação de Pós-obra.' })
+      return
+    }
+    if ((programmingType.data === 'general' || programmingType.data === 'foreman') && !accessProfiles.includes('assistencia_tecnica')) {
+      res.status(403).json({ error: 'Seu perfil de acesso não inclui a programação de Assistência Técnica.' })
+      return
+    }
     res.json(await getDailyProgramming(date.data, programmingType.data))
   } catch (error) {
     next(error)
@@ -710,6 +722,33 @@ router.get('/week', async (req, res, next) => {
   }
 })
 
+interface UnitContext {
+  enterprise: string
+  block: string
+  unit: string
+  commonAreaLocation?: string
+}
+
+function normalizeUnitPart(value: string | null | undefined) {
+  return (value ?? '').trim().toLocaleLowerCase('pt-BR')
+}
+
+function isSameTicketUnit(a: UnitContext | null | undefined, b: UnitContext | null | undefined): boolean {
+  if (!a || !b) return false
+  const entA = normalizeUnitPart(a.enterprise)
+  const entB = normalizeUnitPart(b.enterprise)
+  if (!entA || entA !== entB) return false
+  const blockA = normalizeUnitPart(a.block)
+  const unitA = normalizeUnitPart(a.unit)
+  const blockB = normalizeUnitPart(b.block)
+  const unitB = normalizeUnitPart(b.unit)
+  if (blockA && unitA && blockA === blockB && unitA === unitB) return true
+  const areaA = normalizeUnitPart(a.commonAreaLocation)
+  const areaB = normalizeUnitPart(b.commonAreaLocation)
+  if (areaA && areaA === areaB) return true
+  return false
+}
+
 router.get('/availability', async (req, res, next) => {
   const startDate = dateSchema.safeParse(req.query.startDate ?? req.query.date)
   const endDate = dateSchema.safeParse(req.query.endDate ?? req.query.date)
@@ -722,6 +761,14 @@ router.get('/availability', async (req, res, next) => {
     res.status(400).json({ error: 'Informe colaborador e dia válidos.' })
     return
   }
+  const sameUnitContext: UnitContext | null = typeof req.query.enterprise === 'string' && req.query.enterprise.trim()
+    ? {
+        enterprise: req.query.enterprise,
+        block: typeof req.query.block === 'string' ? req.query.block : '',
+        unit: typeof req.query.unit === 'string' ? req.query.unit : '',
+        commonAreaLocation: typeof req.query.commonAreaLocation === 'string' ? req.query.commonAreaLocation : '',
+      }
+    : null
   try {
     const [appointmentsResult, absencesResult] = await Promise.all([
       pool.query<{
@@ -730,15 +777,24 @@ router.get('/availability', async (req, res, next) => {
         legal_process_id: string | null
         starts_at: Date
         ends_at: Date
+        enterprise: string
+        block: string
+        unit: string
+        common_area_location: string
       }>(
-        `SELECT id, ticket_id, legal_process_id, starts_at, ends_at
-         FROM ticket_programming
-         WHERE collaborator_id = $1
-           AND starts_at < (($3::date + interval '1 day') AT TIME ZONE '${programmingTimeZone}')
-           AND ends_at > ($2::date AT TIME ZONE '${programmingTimeZone}')
-           AND ($4::bigint IS NULL OR id <> $4)
-           AND (cancelled = FALSE OR cancelled IS NULL)
-         ORDER BY starts_at`,
+        `SELECT p.id, p.ticket_id, p.legal_process_id, p.starts_at, p.ends_at,
+                COALESCE(NULLIF(btrim(p.enterprise), ''), t.enterprise, '') AS enterprise,
+                COALESCE(NULLIF(btrim(p.block), ''), t.block, '') AS block,
+                COALESCE(NULLIF(btrim(p.unit), ''), t.unit, '') AS unit,
+                COALESCE(p.common_area_location, '') AS common_area_location
+         FROM ticket_programming p
+         LEFT JOIN tickets t ON t.source_id = p.ticket_id
+         WHERE p.collaborator_id = $1
+           AND p.starts_at < (($3::date + interval '1 day') AT TIME ZONE '${programmingTimeZone}')
+           AND p.ends_at > ($2::date AT TIME ZONE '${programmingTimeZone}')
+           AND ($4::bigint IS NULL OR p.id <> $4)
+           AND (p.cancelled = FALSE OR p.cancelled IS NULL)
+         ORDER BY p.starts_at`,
         [collaboratorId.data, startDate.data, endDate.data, excludeId.data],
       ),
       pool.query<{
@@ -765,7 +821,24 @@ router.get('/availability', async (req, res, next) => {
       legal_process_id: string | null
       starts_at: string | Date
       ends_at: string | Date
-    }> = [...appointmentsResult.rows]
+    }> = appointmentsResult.rows
+      .filter((row) => !(
+        sameUnitContext &&
+        row.ticket_id !== null &&
+        isSameTicketUnit(sameUnitContext, {
+          enterprise: row.enterprise,
+          block: row.block,
+          unit: row.unit,
+          commonAreaLocation: row.common_area_location,
+        })
+      ))
+      .map(({ id, ticket_id, legal_process_id, starts_at, ends_at }) => ({
+        id,
+        ticket_id,
+        legal_process_id,
+        starts_at,
+        ends_at,
+      }))
 
     for (const absence of absencesResult.rows) {
       const cur = new Date(`${absence.start_date < startDate.data ? startDate.data : absence.start_date}T12:00:00Z`)
@@ -966,6 +1039,7 @@ async function validateAvailability(
   startsAt: Date,
   endsAt: Date,
   excludeId?: number,
+  sameUnitContext?: UnitContext | null,
 ): Promise<ScheduleConflict[]> {
   const collaborator = await client.query<{ name: string; is_on_leave: boolean; role: string; cost_center: string }>(
     `SELECT name, is_on_leave, role, COALESCE(cost_center, 'assistencia_tecnica') AS cost_center FROM collaborators
@@ -1097,14 +1171,23 @@ async function validateAvailability(
 
   const conflict = await client.query<{
     id: string
+    ticket_id: string | null
     protocol: string | null
     legal_process_number: string | null
     activity_description: string
     starts_at: Date
     ends_at: Date
+    enterprise: string
+    block: string
+    unit: string
+    common_area_location: string
   }>(
-    `SELECT p.id, t.protocol, lp.title AS legal_process_number,
-            p.activity_description, p.starts_at, p.ends_at
+    `SELECT p.id, p.ticket_id, t.protocol, lp.title AS legal_process_number,
+            p.activity_description, p.starts_at, p.ends_at,
+            COALESCE(NULLIF(btrim(p.enterprise), ''), t.enterprise, '') AS enterprise,
+            COALESCE(NULLIF(btrim(p.block), ''), t.block, '') AS block,
+            COALESCE(NULLIF(btrim(p.unit), ''), t.unit, '') AS unit,
+            COALESCE(p.common_area_location, '') AS common_area_location
      FROM ticket_programming p
      LEFT JOIN tickets t ON t.source_id = p.ticket_id
      LEFT JOIN legal_processes lp ON lp.id = p.legal_process_id
@@ -1115,6 +1198,19 @@ async function validateAvailability(
      `,
     [collaboratorId, startsAt, endsAt, excludeId ?? null],
   )
+  const filteredConflicts = conflict.rows.filter((row) => {
+    if (ticketId !== null && row.ticket_id !== null && sameUnitContext) {
+      if (isSameTicketUnit(sameUnitContext, {
+        enterprise: row.enterprise,
+        block: row.block,
+        unit: row.unit,
+        commonAreaLocation: row.common_area_location,
+      })) {
+        return false
+      }
+    }
+    return true
+  })
   const conflictTimeFormatter = new Intl.DateTimeFormat('pt-BR', {
     timeZone: programmingTimeZone,
     hour: '2-digit',
@@ -1132,7 +1228,7 @@ async function validateAvailability(
     month: '2-digit',
     day: '2-digit',
   })
-  return conflict.rows.map((row) => ({
+  return filteredConflicts.map((row) => ({
     id: row.id,
     collaboratorId,
     collaboratorName: collaborator.rows[0].name,
@@ -1191,6 +1287,14 @@ router.post('/', async (req, res, next) => {
       if (collaboratorCostCenterById.get(cid) === 'pos_obra') return 'post_work'
       return 'general'
     }
+    const postUnitContext: UnitContext | null = data.activityType === 'ticket'
+      ? {
+          enterprise: data.enterprise,
+          block: data.block,
+          unit: data.unit,
+          commonAreaLocation: data.commonAreaLocation,
+        }
+      : null
     const conflicts: ScheduleConflict[] = []
     for (const collaboratorId of collaboratorIds) {
       const collaboratorProgrammingType = resolveCollabType(collaboratorId)
@@ -1202,6 +1306,8 @@ router.post('/', async (req, res, next) => {
           data.ticketId ?? null,
           new Date(occurrence.startsAt),
           new Date(occurrence.endsAt),
+          undefined,
+          postUnitContext,
         ))
       }
     }
@@ -1323,8 +1429,24 @@ router.put('/:id', async (req, res, next) => {
       return
     }
     await validateLegalProcess(client, data.legalProcessId)
-    const collabRoleQuery = await client.query<{ role: string }>('SELECT role FROM collaborators WHERE id = $1', [data.collaboratorId])
-    const inferredProgrammingType = collabRoleQuery.rows[0]?.role === 'encarregado' ? 'foreman' : 'general'
+    const collabRoleQuery = await client.query<{ role: string; cost_center: string }>(
+      `SELECT role, COALESCE(cost_center, 'assistencia_tecnica') AS cost_center FROM collaborators WHERE id = $1`,
+      [data.collaboratorId],
+    )
+    const inferredProgrammingType: 'general' | 'foreman' | 'post_work' =
+      collabRoleQuery.rows[0]?.role === 'encarregado'
+        ? 'foreman'
+        : collabRoleQuery.rows[0]?.cost_center === 'pos_obra'
+          ? 'post_work'
+          : 'general'
+    const editUnitContext: UnitContext | null = data.activityType === 'ticket'
+      ? {
+          enterprise: data.enterprise,
+          block: data.block,
+          unit: data.unit,
+          commonAreaLocation: data.commonAreaLocation,
+        }
+      : null
     const conflicts = await validateAvailability(
       client,
       data.collaboratorId,
@@ -1333,6 +1455,7 @@ router.put('/:id', async (req, res, next) => {
       new Date(data.startsAt),
       new Date(data.endsAt),
       programmingId.data,
+      editUnitContext,
     )
     if (conflicts.length) throw new Error(formatScheduleConflicts(conflicts))
     const result = await client.query<{ ticket_id: string | null; legal_process_id: string | null }>(

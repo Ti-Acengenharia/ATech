@@ -11,6 +11,9 @@ export interface HomepageTicketsFilterConfig {
   fromYear: number | null
 }
 
+export type TicketsFilterProfileScope = 'assistencia_tecnica' | 'pos_obra' | 'both'
+export type HomepageTicketsFilterByProfile = Record<TicketsFilterProfileScope, HomepageTicketsFilterConfig>
+
 interface FilterOptions {
   enterprises: string[]
   subjects: string[]
@@ -25,9 +28,43 @@ const defaultConfig: HomepageTicketsFilterConfig = {
   fromYear: null,
 }
 
+const defaultByProfile: HomepageTicketsFilterByProfile = {
+  assistencia_tecnica: { ...defaultConfig },
+  pos_obra: { ...defaultConfig },
+  both: { ...defaultConfig },
+}
+
+const PROFILE_SCOPE_META: Array<{ key: TicketsFilterProfileScope; label: string; description: string }> = [
+  {
+    key: 'assistencia_tecnica',
+    label: 'Assistência Técnica',
+    description: 'Aplicado para usuários com perfil somente de Assistência Técnica.',
+  },
+  {
+    key: 'pos_obra',
+    label: 'Pós-obra',
+    description: 'Aplicado para usuários com perfil somente de Pós-obra.',
+  },
+  {
+    key: 'both',
+    label: 'Assistência + Pós-obra',
+    description: 'Aplicado para usuários que possuem os dois perfis marcados.',
+  },
+]
+
+function hasActiveFilter(cfg: HomepageTicketsFilterConfig) {
+  return (
+    cfg.enterprises.length > 0 ||
+    cfg.ticketTypes.length > 0 ||
+    cfg.subjects.length > 0 ||
+    cfg.fromYear !== null
+  )
+}
+
 export default function HomepageTicketsFilterSettings({ onSaved }: { onSaved?: () => void }) {
-  const [config, setConfig] = useState<HomepageTicketsFilterConfig>(defaultConfig)
-  const [savedConfig, setSavedConfig] = useState<HomepageTicketsFilterConfig>(defaultConfig)
+  const [activeScope, setActiveScope] = useState<TicketsFilterProfileScope>('assistencia_tecnica')
+  const [configs, setConfigs] = useState<HomepageTicketsFilterByProfile>(defaultByProfile)
+  const [savedConfigs, setSavedConfigs] = useState<HomepageTicketsFilterByProfile>(defaultByProfile)
   const [options, setOptions] = useState<FilterOptions>({
     enterprises: [],
     subjects: [],
@@ -44,11 +81,20 @@ export default function HomepageTicketsFilterSettings({ onSaved }: { onSaved?: (
   useEffect(() => {
     let cancelled = false
 
-    apiRequest<{ config: HomepageTicketsFilterConfig; options: FilterOptions }>('/api/home/tickets-filter-config')
+    apiRequest<{
+      config: HomepageTicketsFilterConfig
+      configs?: HomepageTicketsFilterByProfile
+      options: FilterOptions
+    }>('/api/home/tickets-filter-config')
       .then((data) => {
         if (cancelled) return
-        setConfig(data.config)
-        setSavedConfig(data.config)
+        const loaded: HomepageTicketsFilterByProfile = data.configs ?? {
+          assistencia_tecnica: data.config,
+          pos_obra: { ...defaultConfig },
+          both: data.config,
+        }
+        setConfigs(loaded)
+        setSavedConfigs(loaded)
         setOptions(data.options)
       })
       .catch((err: unknown) => {
@@ -67,31 +113,33 @@ export default function HomepageTicketsFilterSettings({ onSaved }: { onSaved?: (
     }
   }, [])
 
-  const isCustomFilterActive = useMemo(() => {
-    return (
-      savedConfig.enterprises.length > 0 ||
-      savedConfig.ticketTypes.length > 0 ||
-      savedConfig.subjects.length > 0 ||
-      savedConfig.fromYear !== null
-    )
-  }, [savedConfig])
+  const config = configs[activeScope]
+  const savedConfig = savedConfigs[activeScope]
+  const activeMeta = PROFILE_SCOPE_META.find((m) => m.key === activeScope)!
 
-  const hasUnsavedChanges = useMemo(() => {
-    return JSON.stringify(config) !== JSON.stringify(savedConfig)
-  }, [config, savedConfig])
+  const isCustomFilterActive = useMemo(() => hasActiveFilter(savedConfig), [savedConfig])
+  const hasUnsavedChanges = useMemo(
+    () => JSON.stringify(configs) !== JSON.stringify(savedConfigs),
+    [configs, savedConfigs],
+  )
+
+  function updateCurrent(updater: (prev: HomepageTicketsFilterConfig) => HomepageTicketsFilterConfig) {
+    setConfigs((prev) => ({
+      ...prev,
+      [activeScope]: updater(prev[activeScope]),
+    }))
+  }
 
   function toggleTicketType(type: 'client' | 'condominium') {
-    setConfig((prev) => {
+    updateCurrent((prev) => {
       const exists = prev.ticketTypes.includes(type)
-      const nextTypes = exists
-        ? prev.ticketTypes.filter((t) => t !== type)
-        : [...prev.ticketTypes, type]
+      const nextTypes = exists ? prev.ticketTypes.filter((t) => t !== type) : [...prev.ticketTypes, type]
       return { ...prev, ticketTypes: nextTypes }
     })
   }
 
   function handleReset() {
-    setConfig(defaultConfig)
+    updateCurrent(() => ({ ...defaultConfig }))
   }
 
   async function handleSave() {
@@ -99,18 +147,19 @@ export default function HomepageTicketsFilterSettings({ onSaved }: { onSaved?: (
     setFeedback(null)
 
     try {
-      const result = await apiRequest<{ success: boolean; config: HomepageTicketsFilterConfig; message: string }>(
-        '/api/home/tickets-filter-config',
-        {
-          method: 'PUT',
-          body: JSON.stringify(config),
-        },
-      )
-      setSavedConfig(result.config)
-      setConfig(result.config)
+      const result = await apiRequest<{
+        success: boolean
+        configs: HomepageTicketsFilterByProfile
+        message: string
+      }>('/api/home/tickets-filter-config', {
+        method: 'PUT',
+        body: JSON.stringify({ configs }),
+      })
+      setSavedConfigs(result.configs)
+      setConfigs(result.configs)
       setFeedback({
         type: 'success',
-        message: 'Filtro da homepage salvo com sucesso. A contagem de chamados ativos já reflete essa regra para todos.',
+        message: 'Filtros da homepage por perfil salvos com sucesso. A contagem de Chamados Ativos já reflete cada regra.',
       })
       if (onSaved) onSaved()
     } catch (err: unknown) {
@@ -131,10 +180,10 @@ export default function HomepageTicketsFilterSettings({ onSaved }: { onSaved?: (
             <SlidersHorizontal size={20} />
           </div>
           <div className="homepage-filter-title-wrap">
-            <h2 id="homepage-filter-heading">Filtro de contagem de chamados da Homepage</h2>
+            <h2 id="homepage-filter-heading">Filtro de contagem de Chamados Ativos por Perfil</h2>
             <p>
-              Configure quais obras, tipos de chamado, assuntos e ano de abertura são contabilizados no
-              indicador <strong>Chamados Ativos</strong> da tela inicial de todos os usuários.
+              Personalize separadamente quais obras, tipos, assuntos e ano são contabilizados no indicador{' '}
+              <strong>Chamados Ativos</strong> da tela inicial para cada perfil de acesso.
             </p>
           </div>
         </div>
@@ -152,6 +201,32 @@ export default function HomepageTicketsFilterSettings({ onSaved }: { onSaved?: (
         </div>
       </div>
 
+      {/* Seletor de perfil: Assistência Técnica | Pós-obra | Assistência + Pós-obra */}
+      <div className="homepage-filter-profile-tabs" role="tablist" aria-label="Selecionar perfil de acesso">
+        {PROFILE_SCOPE_META.map((item) => {
+          const isSelected = activeScope === item.key
+          const isCustomized = hasActiveFilter(configs[item.key])
+          return (
+            <button
+              key={item.key}
+              type="button"
+              role="tab"
+              aria-selected={isSelected}
+              className={`homepage-filter-profile-tab ${isSelected ? 'is-active' : ''}`}
+              onClick={() => {
+                setActiveScope(item.key)
+                setFeedback(null)
+              }}
+            >
+              <span>{item.label}</span>
+              {isCustomized && <i className="homepage-filter-tab-dot" title="Regra personalizada configurada" />}
+            </button>
+          )
+        })}
+      </div>
+
+      <p className="homepage-filter-scope-desc">{activeMeta.description}</p>
+
       {loading ? (
         <div style={{ padding: '20px 0', color: '#64748b', fontSize: '13px' }}>
           Carregando opções de filtros da homepage...
@@ -166,7 +241,7 @@ export default function HomepageTicketsFilterSettings({ onSaved }: { onSaved?: (
                 label="Obras consideradas"
                 options={options.enterprises}
                 value={config.enterprises}
-                onChange={(values) => setConfig((prev) => ({ ...prev, enterprises: values }))}
+                onChange={(values) => updateCurrent((prev) => ({ ...prev, enterprises: values }))}
                 emptyLabel="Nenhuma obra encontrada."
               />
               <span className="homepage-filter-field-help">
@@ -207,8 +282,8 @@ export default function HomepageTicketsFilterSettings({ onSaved }: { onSaved?: (
                 {config.ticketTypes.length === 0 || config.ticketTypes.length === 2
                   ? 'Ambos (Cliente e Condomínio).'
                   : config.ticketTypes[0] === 'client'
-                  ? 'Apenas chamados de Cliente.'
-                  : 'Apenas chamados de Condomínio.'}
+                    ? 'Apenas chamados de Cliente.'
+                    : 'Apenas chamados de Condomínio.'}
               </span>
             </div>
 
@@ -219,7 +294,7 @@ export default function HomepageTicketsFilterSettings({ onSaved }: { onSaved?: (
                 label="Assuntos considerados"
                 options={options.subjects}
                 value={config.subjects}
-                onChange={(values) => setConfig((prev) => ({ ...prev, subjects: values }))}
+                onChange={(values) => updateCurrent((prev) => ({ ...prev, subjects: values }))}
                 emptyLabel="Nenhum assunto encontrado."
               />
               <span className="homepage-filter-field-help">
@@ -231,16 +306,16 @@ export default function HomepageTicketsFilterSettings({ onSaved }: { onSaved?: (
 
             {/* 4. A partir de qual ano */}
             <div className="homepage-filter-field">
-              <label htmlFor="homepage-filter-from-year" className="homepage-filter-field-label">
+              <label htmlFor={`homepage-filter-from-year-${activeScope}`} className="homepage-filter-field-label">
                 A partir de qual ano
               </label>
               <select
-                id="homepage-filter-from-year"
+                id={`homepage-filter-from-year-${activeScope}`}
                 className="homepage-filter-select"
                 value={config.fromYear ?? ''}
                 onChange={(e) => {
                   const val = e.target.value ? Number(e.target.value) : null
-                  setConfig((prev) => ({ ...prev, fromYear: val }))
+                  updateCurrent((prev) => ({ ...prev, fromYear: val }))
                 }}
               >
                 <option value="">Todos os anos (sem corte)</option>
@@ -256,10 +331,10 @@ export default function HomepageTicketsFilterSettings({ onSaved }: { onSaved?: (
             </div>
           </div>
 
-          {/* Resumo Dinâmico em Linguagem Natural */}
+          {/* Resumo Dinâmico */}
           <div className="homepage-filter-preview-box">
             <div className="homepage-filter-preview-title">
-              <Info size={14} /> Regra calculada para a Homepage:
+              <Info size={14} /> Regra para <strong>{activeMeta.label}</strong>:
             </div>
             <div className="homepage-filter-preview-content">
               <span className="homepage-filter-preview-item">
@@ -304,10 +379,10 @@ export default function HomepageTicketsFilterSettings({ onSaved }: { onSaved?: (
                 type="button"
                 className="homepage-filter-reset-btn"
                 onClick={handleReset}
-                disabled={saving || (!isCustomFilterActive && !hasUnsavedChanges)}
-                title="Redefinir para considerar todos os chamados"
+                disabled={saving || !hasActiveFilter(config)}
+                title="Redefinir regra deste perfil para considerar todos os chamados"
               >
-                <RotateCcw size={14} /> Restaurar padrão
+                <RotateCcw size={14} /> Restaurar padrão deste perfil
               </button>
 
               <button

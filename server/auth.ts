@@ -3,6 +3,38 @@ import type { NextFunction, Request, Response } from 'express'
 import { pool } from './db.js'
 import { getSessionTimeoutMinutes } from './services/session-settings.js'
 
+export const accessProfileKeys = [
+  'assistencia_tecnica',
+  'pos_obra',
+] as const
+
+export type AccessProfileKey = typeof accessProfileKeys[number]
+export type TicketsFilterProfileScope = 'assistencia_tecnica' | 'pos_obra' | 'both'
+
+export function resolveUserProfileScope(profiles: AccessProfileKey[]): TicketsFilterProfileScope {
+  const hasAssistencia = profiles.includes('assistencia_tecnica')
+  const hasPosObra = profiles.includes('pos_obra')
+  if (hasAssistencia && hasPosObra) return 'both'
+  if (hasPosObra) return 'pos_obra'
+  if (hasAssistencia) return 'assistencia_tecnica'
+  return 'both'
+}
+
+export async function getUserAccessProfiles(req: Request): Promise<AccessProfileKey[]> {
+  const user = req.session.user
+  if (!user) return []
+  const result = await pool.query<{ profile_key: string }>(
+    `SELECT profile_key FROM user_access_profiles WHERE user_id = $1 ORDER BY profile_key`,
+    [user.id],
+  )
+  const valid = result.rows
+    .map((r) => r.profile_key)
+    .filter((k): k is AccessProfileKey => k === 'assistencia_tecnica' || k === 'pos_obra')
+  const profiles: AccessProfileKey[] = valid.length > 0 ? valid : ['assistencia_tecnica', 'pos_obra']
+  req.session.accessProfiles = profiles
+  return profiles
+}
+
 export const pageAccessKeys = [
   'home',
   'tickets',

@@ -289,6 +289,10 @@ export default function TicketProgrammingForm({
     startDate,
     endDate,
     editingAppointment?.id ?? '',
+    activityType === 'ticket' ? enterprise : '',
+    activityType === 'ticket' ? block : '',
+    activityType === 'ticket' ? unit : '',
+    activityType === 'ticket' ? commonAreaLocation : '',
   ])
   const [calendarData, setCalendarData] = useState<{
     holidays: CalendarEntry[]
@@ -496,6 +500,12 @@ export default function TicketProgrammingForm({
     Promise.all(collaboratorIds.map(async (collaboratorId) => {
       const params = new URLSearchParams({ collaboratorId, startDate, endDate })
       if (editingAppointment) params.set('excludeId', editingAppointment.id)
+      if (activityType === 'ticket' && enterprise.trim()) {
+        params.set('enterprise', enterprise.trim())
+        if (block.trim()) params.set('block', block.trim())
+        if (unit.trim()) params.set('unit', unit.trim())
+        if (commonAreaLocation.trim()) params.set('commonAreaLocation', commonAreaLocation.trim())
+      }
       const result = await apiRequest<{
         appointments: AvailabilityEntry[]
         absences?: Array<{ id: string; type: string; startDate: string; endDate: string; startTime?: string | null; endTime?: string | null; cid: string | null }>
@@ -519,7 +529,7 @@ export default function TicketProgrammingForm({
         setError(message)
       })
     return () => { cancelled = true }
-  }, [availabilityRequestKey, collaboratorIds, startDate, endDate, editingAppointment])
+  }, [availabilityRequestKey, collaboratorIds, startDate, endDate, editingAppointment, activityType, enterprise, block, unit, commonAreaLocation])
 
   const scheduleDates = useMemo(
     () => availableWorkDatesBetween(startDate, endDate, holidaySet, workSaturdaySet),

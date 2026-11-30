@@ -3,7 +3,7 @@ import type { Request } from 'express'
 import bcrypt from 'bcryptjs'
 import { OAuth2Client } from 'google-auth-library'
 import { z } from 'zod'
-import { pageAccessKeys } from '../auth.js'
+import { accessProfileKeys, pageAccessKeys } from '../auth.js'
 import { env } from '../config.js'
 import { pool } from '../db.js'
 import type { SessionUser, UserRole } from '../domain/user.js'
@@ -93,11 +93,19 @@ router.get('/session', async (req, res, next) => {
   }
 
   try {
-    const result = await pool.query<{ page_access: string[]; can_view_other_personal_activities: boolean }>(
+    const result = await pool.query<{
+      page_access: string[]
+      access_profiles: string[]
+      can_view_other_personal_activities: boolean
+    }>(
       `SELECT COALESCE((
          SELECT array_agg(page_key ORDER BY page_key)
          FROM user_page_access WHERE user_id = $1
        ), ARRAY[]::varchar[]) AS page_access,
+       COALESCE((
+         SELECT array_agg(profile_key ORDER BY profile_key)
+         FROM user_access_profiles WHERE user_id = $1
+       ), ARRAY[]::varchar[]) AS access_profiles,
        COALESCE((
          SELECT can_view_others FROM user_personal_activity_permissions WHERE user_id = $1
        ), FALSE) OR $2 = 'admin' AS can_view_other_personal_activities
@@ -106,7 +114,12 @@ router.get('/session', async (req, res, next) => {
     )
     if (result.rowCount) {
       const pageAccess = sessionUser.role === 'admin' ? [...pageAccessKeys] : result.rows[0].page_access
+      const rawProfiles = result.rows[0].access_profiles.filter(
+        (k): k is (typeof accessProfileKeys)[number] => k === 'assistencia_tecnica' || k === 'pos_obra',
+      )
+      const accessProfiles = rawProfiles.length > 0 ? rawProfiles : [...accessProfileKeys]
       req.session.pageAccess = pageAccess
+      req.session.accessProfiles = accessProfiles
       req.session.lastUserValidation = Date.now()
       res.json({
         user: sessionUser,
@@ -114,6 +127,7 @@ router.get('/session', async (req, res, next) => {
         canAccessLegalProcesses: sessionUser.role === 'admin' || pageAccess.includes('legal-processes'),
         canViewOtherPersonalActivities: result.rows[0].can_view_other_personal_activities,
         pageAccess,
+        accessProfiles,
         sessionTimeoutMinutes: timeoutMinutes,
       })
       return

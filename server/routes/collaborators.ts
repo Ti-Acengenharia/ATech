@@ -1,6 +1,6 @@
 import { Router } from 'express'
 import { z } from 'zod'
-import { requireAdmin, requireAuth, requirePageAccess } from '../auth.js'
+import { getUserAccessProfiles, requireAdmin, requireAuth, requirePageAccess } from '../auth.js'
 import { pool } from '../db.js'
 import {
   decryptPersonalData,
@@ -148,6 +148,7 @@ const filtersSchema = z.object({
   search: z.string().trim().max(100).default(''),
   role: z.string().trim().max(80).default('all'),
   status: z.enum(['all', 'active', 'terminated']).default('all'),
+  costCenter: z.enum(['all', 'assistencia_tecnica', 'pos_obra']).default('all'),
   limit: z.coerce.number().int().min(1).max(5000).default(250),
 })
 
@@ -167,8 +168,9 @@ function isDuplicateRegistrationNumber(error: unknown) {
     && error.code === '23505' && error.constraint === 'collaborators_registration_number_unique'
 }
 
-router.get('/birthdays', requireAuth, async (_req, res, next) => {
+router.get('/birthdays', requireAuth, async (req, res, next) => {
   try {
+    const accessProfiles = await getUserAccessProfiles(req)
     const result = await pool.query<{
       id: string
       name: string
@@ -182,8 +184,10 @@ router.get('/birthdays', requireAuth, async (_req, res, next) => {
               c.birth_date_ciphertext, c.admission_date::text, c.termination_date::text
        FROM collaborators c
        LEFT JOIN collaborator_roles r ON r.role_key = c.role
-       WHERE c.termination_date IS NULL OR c.termination_date > CURRENT_DATE
+       WHERE (c.termination_date IS NULL OR c.termination_date > CURRENT_DATE)
+         AND COALESCE(c.cost_center, 'assistencia_tecnica') = ANY($1::text[])
        ORDER BY lower(c.name), c.id`,
+      [accessProfiles],
     )
     const today = new Date()
     type MonthKey = 'previous' | 'current' | 'next'
@@ -943,10 +947,15 @@ router.get('/', async (req, res, next) => {
     return
   }
 
-  const { search, role, status, limit } = parsed.data
+  const { search, role, status, costCenter, limit } = parsed.data
   const prefix = search ? `${search.toLowerCase()}%` : ''
 
   try {
+    const accessProfiles = await getUserAccessProfiles(req)
+    const allowedCostCenters = costCenter === 'all'
+      ? accessProfiles
+      : accessProfiles.filter((p) => p === costCenter)
+
     if (role !== 'all') {
       const knownRole = await pool.query('SELECT 1 FROM collaborator_roles WHERE role_key = $1', [role])
       if (!knownRole.rowCount) {
@@ -1001,9 +1010,10 @@ router.get('/', async (req, res, next) => {
          AND ($3 = 'all'
            OR ($3 = 'active' AND (c.termination_date IS NULL OR c.termination_date > CURRENT_DATE))
            OR ($3 = 'terminated' AND c.termination_date <= CURRENT_DATE))
+         AND COALESCE(c.cost_center, 'assistencia_tecnica') = ANY($5::text[])
        ORDER BY lower(c.name), c.id
        LIMIT $4`,
-      [prefix, role, status, limit],
+      [prefix, role, status, limit, allowedCostCenters],
     )
 
     res.json({
@@ -1049,6 +1059,11 @@ router.post('/', async (req, res, next) => {
   }
 
   const data = parsed.data
+  const accessProfiles = await getUserAccessProfiles(req)
+  if (!accessProfiles.includes(data.costCenter)) {
+    res.status(403).json({ error: 'Seu perfil de acesso não permite cadastrar colaboradores neste centro de custo.' })
+    return
+  }
   const client = await pool.connect()
   try {
     await client.query('BEGIN')
@@ -1147,6 +1162,11 @@ router.put('/:id', async (req, res, next) => {
   }
 
   const data = parsed.data
+  const accessProfiles = await getUserAccessProfiles(req)
+  if (!accessProfiles.includes(data.costCenter)) {
+    res.status(403).json({ error: 'Seu perfil de acesso não permite cadastrar colaboradores neste centro de custo.' })
+    return
+  }
   const client = await pool.connect()
   try {
     await client.query('BEGIN')

@@ -89,6 +89,8 @@ try {
     '067_ticket_visits.sql',
     '068_ticket_visits_unique_draft.sql',
     '069_collaborator_cost_center_and_multi_ticket_programming.sql',
+    '070_legal_processes_archive.sql',
+    '071_user_access_profiles.sql',
   ]
 
   let newlyAppliedCount = 0

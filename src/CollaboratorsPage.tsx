@@ -369,12 +369,18 @@ async function imageDataUrl(url: string) {
 }
 
 export default function CollaboratorsPage({
+  accessProfiles = ['assistencia_tecnica', 'pos_obra'],
   initialCollaboratorId = null,
   onCollaboratorOpened,
 }: {
+  accessProfiles?: ('assistencia_tecnica' | 'pos_obra')[]
   initialCollaboratorId?: string | null
   onCollaboratorOpened?: () => void
 } = {}) {
+  const hasBothProfiles = accessProfiles.includes('assistencia_tecnica') && accessProfiles.includes('pos_obra')
+  const defaultCostCenter: 'assistencia_tecnica' | 'pos_obra' =
+    accessProfiles.length === 1 && accessProfiles[0] === 'pos_obra' ? 'pos_obra' : 'assistencia_tecnica'
+  const profilesKey = accessProfiles.join(',')
   const reportPickerRef = useRef<HTMLElement>(null)
   const deliveryPanelRef = useRef<HTMLElement>(null)
   const recipientCanvasRef = useRef<HTMLCanvasElement>(null)
@@ -387,6 +393,7 @@ export default function CollaboratorsPage({
   const [search, setSearch] = useState('')
   const [roleFilter, setRoleFilter] = useState('all')
   const [statusFilter, setStatusFilter] = useState('all')
+  const [costCenterFilter, setCostCenterFilter] = useState<'all' | 'assistencia_tecnica' | 'pos_obra'>('all')
   const [collapsedRoles, setCollapsedRoles] = useState<Set<string>>(() => new Set())
   const [refreshKey, setRefreshKey] = useState(0)
 
@@ -396,7 +403,7 @@ export default function CollaboratorsPage({
   const [loading, setLoading] = useState(true)
   const [submitting, setSubmitting] = useState(false)
   const [notice, setNotice] = useState<{ kind: 'success' | 'error' | 'warning'; text: string } | null>(null)
-  const [form, setForm] = useState<CollaboratorForm>(() => emptyForm())
+  const [form, setForm] = useState<CollaboratorForm>(() => ({ ...emptyForm(), costCenter: defaultCostCenter }))
   const [photoFile, setPhotoFile] = useState<File | null>(null)
   const [photoPreview, setPhotoPreview] = useState<string | null>(null)
   const [formOpen, setFormOpen] = useState(false)
@@ -534,7 +541,7 @@ export default function CollaboratorsPage({
   useEffect(() => {
     let cancelled = false
     const timeout = window.setTimeout(() => {
-      const params = new URLSearchParams({ search, role: roleFilter, status: statusFilter })
+      const params = new URLSearchParams({ search, role: roleFilter, status: statusFilter, costCenter: hasBothProfiles ? costCenterFilter : 'all' })
       apiRequest<{ collaborators: Collaborator[] }>(`/api/collaborators?${params}`)
         .then((result) => { if (!cancelled) setCollaborators(result.collaborators) })
         .catch((error: unknown) => {
@@ -547,7 +554,7 @@ export default function CollaboratorsPage({
       cancelled = true
       window.clearTimeout(timeout)
     }
-  }, [search, roleFilter, statusFilter, refreshKey])
+  }, [search, roleFilter, statusFilter, costCenterFilter, hasBothProfiles, profilesKey, refreshKey])
 
   useEffect(() => {
     apiRequest<UniformOptions>('/api/collaborators/uniform-options')
@@ -625,7 +632,7 @@ export default function CollaboratorsPage({
 
   function startCreate() {
     setEditingId(null)
-    setForm(emptyForm())
+    setForm({ ...emptyForm(), costCenter: defaultCostCenter })
     setPhotoFile(null)
     setPhotoPreview(null)
     setUniformForm({ ...emptyDeliveryForm(), shirtShortSleeveQty: 0, shirtLongSleeveQty: 0, pantsQty: 0, bootQty: 0 })
@@ -1723,7 +1730,10 @@ export default function CollaboratorsPage({
         <label className="search-box collaborator-search"><Search size={16} /><input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Nome ou apelido" aria-label="Pesquisar por nome ou apelido" /></label>
         <label className="filter-control"><span>Função</span><select value={roleFilter} onChange={(event) => setRoleFilter(event.target.value)}><option value="all">Todas</option>{roleOptions.map((role) => <option key={role.value} value={role.value}>{role.label}</option>)}</select></label>
         <label className="filter-control"><span>Situação</span><select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}><option value="all">Todas</option><option value="active">Ativos</option><option value="terminated">Desligados</option></select></label>
-        <button className="filter-clear-button" type="button" disabled={!search && roleFilter === 'all' && statusFilter === 'all'} onClick={() => { setSearch(''); setRoleFilter('all'); setStatusFilter('all') }}><X size={14} /> Limpar filtros</button>
+        {hasBothProfiles && (
+          <label className="filter-control"><span>Centro de Custo</span><select value={costCenterFilter} onChange={(event) => setCostCenterFilter(event.target.value as 'all' | 'assistencia_tecnica' | 'pos_obra')}><option value="all">Todos</option><option value="assistencia_tecnica">Assistência Técnica</option><option value="pos_obra">Pós-obra</option></select></label>
+        )}
+        <button className="filter-clear-button" type="button" disabled={!search && roleFilter === 'all' && statusFilter === 'all' && costCenterFilter === 'all'} onClick={() => { setSearch(''); setRoleFilter('all'); setStatusFilter('all'); setCostCenterFilter('all') }}><X size={14} /> Limpar filtros</button>
       </div>
 
       <div className="collaborator-list-header"><span><UsersRound size={15} /> {loading ? 'Carregando equipe...' : `${collaborators.length} ${collaborators.length === 1 ? 'colaborador' : 'colaboradores'}`}</span><span>Dados pessoais restritos</span></div>
@@ -1873,11 +1883,16 @@ export default function CollaboratorsPage({
                 <label className="form-field">
                   <span>Centro de Custo</span>
                   <select
-                    value={form.costCenter}
+                    value={hasBothProfiles ? form.costCenter : defaultCostCenter}
+                    disabled={!hasBothProfiles}
                     onChange={(event) => updateField('costCenter', event.target.value === 'pos_obra' ? 'pos_obra' : 'assistencia_tecnica')}
                   >
-                    <option value="assistencia_tecnica">Assistência Técnica</option>
-                    <option value="pos_obra">Pós-obra</option>
+                    {accessProfiles.includes('assistencia_tecnica') && (
+                      <option value="assistencia_tecnica">Assistência Técnica</option>
+                    )}
+                    {accessProfiles.includes('pos_obra') && (
+                      <option value="pos_obra">Pós-obra</option>
+                    )}
                   </select>
                 </label>
                 <label className="form-field"><span>Apelido</span><input maxLength={80} value={form.nickname} onChange={(event) => updateField('nickname', event.target.value)} /></label>

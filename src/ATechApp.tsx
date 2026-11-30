@@ -36,6 +36,7 @@ import {
   Search,
   Settings,
   ShieldCheck,
+  SlidersHorizontal,
   UsersRound,
   Zap,
   X,
@@ -46,6 +47,7 @@ import './atech.css'
 
 type UserRole = 'admin' | 'member'
 type UserStatus = 'invited' | 'active' | 'suspended'
+export type AccessProfileKey = 'assistencia_tecnica' | 'pos_obra'
 type AdminPage = 'home' | 'tickets' | 'letter-filling' | 'schedule' | 'collaborators' | 'inventory' | 'information' | 'accesses' | 'api-validation' | 'warranties' | 'legal-processes' | 'personal-activities' | 'logs' | 'work-calendar' | 'stock-units'
 type AppPage = AdminPage | 'not-found'
 
@@ -63,6 +65,7 @@ interface ManagedUser extends SessionUser {
   canAccessLegalProcesses: boolean
   canViewOtherPersonalActivities: boolean
   pageAccess: AdminPage[]
+  accessProfiles?: AccessProfileKey[]
   hasPin?: boolean
   hasSignature?: boolean
   isPinLocked?: boolean
@@ -74,6 +77,7 @@ interface SessionResponse {
   canAccessLegalProcesses: boolean
   canViewOtherPersonalActivities: boolean
   pageAccess: AdminPage[]
+  accessProfiles?: AccessProfileKey[]
 }
 
 interface UserNotification {
@@ -192,6 +196,7 @@ export default function ATechApp() {
   const [loading, setLoading] = useState(true)
   const [apiAvailable, setApiAvailable] = useState(true)
   const [pageAccess, setPageAccess] = useState<AdminPage[]>([])
+  const [accessProfiles, setAccessProfiles] = useState<AccessProfileKey[]>(['assistencia_tecnica', 'pos_obra'])
   const [canViewOtherPersonalActivities, setCanViewOtherPersonalActivities] = useState(false)
   const [sessionNotice, setSessionNotice] = useState('')
 
@@ -201,6 +206,7 @@ export default function ATechApp() {
         setUser(session.user)
         setDomain(session.corporateDomain)
         setPageAccess(session.pageAccess)
+        setAccessProfiles(session.accessProfiles && session.accessProfiles.length > 0 ? session.accessProfiles : ['assistencia_tecnica', 'pos_obra'])
         setCanViewOtherPersonalActivities(session.canViewOtherPersonalActivities)
       })
       .catch(() => setApiAvailable(false))
@@ -230,6 +236,9 @@ export default function ATechApp() {
           setSessionNotice('Sua sessão expirou por inatividade. Faça login novamente para continuar.')
         } else {
           setPageAccess(session.pageAccess)
+          if (session.accessProfiles && session.accessProfiles.length > 0) {
+            setAccessProfiles(session.accessProfiles)
+          }
           setCanViewOtherPersonalActivities(session.canViewOtherPersonalActivities)
         }
       } catch {
@@ -290,12 +299,24 @@ export default function ATechApp() {
       setSessionNotice('')
       setUser(session.user)
       setPageAccess(session.pageAccess)
+      setAccessProfiles(session.accessProfiles && session.accessProfiles.length > 0 ? session.accessProfiles : ['assistencia_tecnica', 'pos_obra'])
       setCanViewOtherPersonalActivities(session.canViewOtherPersonalActivities)
     }} />
     return googleClientId ? <GoogleOAuthProvider clientId={googleClientId}>{login}</GoogleOAuthProvider> : login
   }
 
-  return <AdminScreen user={user} domain={domain} pageAccess={pageAccess} canViewOtherPersonalActivities={canViewOtherPersonalActivities} onSignOut={signOut} onUserUpdated={(displayName) => setUser((current) => current ? { ...current, displayName } : current)} />
+  return (
+    <AdminScreen
+      user={user}
+      domain={domain}
+      pageAccess={pageAccess}
+      accessProfiles={accessProfiles}
+      canViewOtherPersonalActivities={canViewOtherPersonalActivities}
+      onSignOut={signOut}
+      onUserUpdated={(displayName) => setUser((current) => current ? { ...current, displayName } : current)}
+      onAccessProfilesUpdated={setAccessProfiles}
+    />
+  )
 }
 
 function LoginScreen({ domain, apiAvailable, sessionNotice, onAuthenticated }: {
@@ -587,29 +608,25 @@ function Brand() {
   )
 }
 
-function positionUserPageAccessMenu(details: HTMLDetailsElement) {
-  if (!details.open) return
-  const summary = details.querySelector('summary')
-  const menu = details.querySelector<HTMLDivElement>('div')
-  if (!summary || !menu) return
-
-  const anchor = summary.getBoundingClientRect()
-  const maxMenuHeight = Math.min(window.innerHeight * 0.68, 420)
-  const desiredHeight = Math.min(menu.scrollHeight, maxMenuHeight)
-  const spaceBelow = window.innerHeight - anchor.bottom - 14
-  const spaceAbove = anchor.top - 14
-  const openAbove = spaceBelow < desiredHeight && spaceAbove > spaceBelow
-  const availableHeight = Math.max(80, (openAbove ? spaceAbove : spaceBelow) - 6)
-  const menuWidth = menu.getBoundingClientRect().width
-  const left = Math.max(8, Math.min(anchor.left, window.innerWidth - menuWidth - 8))
-
-  menu.style.top = openAbove ? 'auto' : `${anchor.bottom + 6}px`
-  menu.style.bottom = openAbove ? `${window.innerHeight - anchor.top + 6}px` : 'auto'
-  menu.style.left = `${left}px`
-  menu.style.maxHeight = `${Math.min(maxMenuHeight, availableHeight)}px`
-}
-
-function AdminScreen({ user, domain, pageAccess, canViewOtherPersonalActivities, onSignOut, onUserUpdated }: { user: SessionUser; domain: string; pageAccess: AdminPage[]; canViewOtherPersonalActivities: boolean; onSignOut: () => void; onUserUpdated: (displayName: string) => void }) {
+function AdminScreen({
+  user,
+  domain,
+  pageAccess,
+  accessProfiles,
+  canViewOtherPersonalActivities,
+  onSignOut,
+  onUserUpdated,
+  onAccessProfilesUpdated,
+}: {
+  user: SessionUser
+  domain: string
+  pageAccess: AdminPage[]
+  accessProfiles: AccessProfileKey[]
+  canViewOtherPersonalActivities: boolean
+  onSignOut: () => void
+  onUserUpdated: (displayName: string) => void
+  onAccessProfilesUpdated: (profiles: AccessProfileKey[]) => void
+}) {
   const [pageState, setPageState] = useState<AppPage>(readPageFromLocation)
   const [ticketView, setTicketView] = useState<'kanban' | 'list' | 'dashboard'>(() => {
     if (typeof window === 'undefined') return 'kanban'
@@ -662,6 +679,7 @@ function AdminScreen({ user, domain, pageAccess, canViewOtherPersonalActivities,
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([])
   const [search, setSearch] = useState('')
   const [inviteEmail, setInviteEmail] = useState('')
+  const [inviteProfiles, setInviteProfiles] = useState<AccessProfileKey[]>(['assistencia_tecnica'])
   const [notice, setNotice] = useState<{ kind: 'success' | 'error'; text: string } | null>(null)
   const [loading, setLoading] = useState(user.role === 'admin')
   const [submitting, setSubmitting] = useState(false)
@@ -675,6 +693,10 @@ function AdminScreen({ user, domain, pageAccess, canViewOtherPersonalActivities,
   const [showProfile, setShowProfile] = useState(false)
   const [showVersionModal, setShowVersionModal] = useState(false)
   const [showPrivacyModal, setShowPrivacyModal] = useState(false)
+  const [permissionsModalUserId, setPermissionsModalUserId] = useState<number | null>(null)
+  const permissionsModalMember = permissionsModalUserId !== null
+    ? users.find((entry) => entry.id === permissionsModalUserId) ?? null
+    : null
 
   // Command Palette (Ctrl + K)
   const [commandOpen, setCommandOpen] = useState(false)
@@ -811,27 +833,14 @@ function AdminScreen({ user, domain, pageAccess, canViewOtherPersonalActivities,
         setShowNotifications(false)
         return
       }
-      const openAccessMenus = document.querySelectorAll<HTMLDetailsElement>('.user-page-access[open]')
-      if (openAccessMenus.length > 0) {
-        openAccessMenus.forEach((menu) => { menu.open = false })
+      if (permissionsModalUserId !== null) {
+        setPermissionsModalUserId(null)
+        return
       }
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [closeCommandPalette, commandOpen, showNotifications])
-
-  useEffect(() => {
-    function repositionOpenMenus() {
-      document.querySelectorAll<HTMLDetailsElement>('.user-page-access[open]').forEach(positionUserPageAccessMenu)
-    }
-
-    window.addEventListener('scroll', repositionOpenMenus, true)
-    window.addEventListener('resize', repositionOpenMenus)
-    return () => {
-      window.removeEventListener('scroll', repositionOpenMenus, true)
-      window.removeEventListener('resize', repositionOpenMenus)
-    }
-  }, [])
+  }, [closeCommandPalette, commandOpen, permissionsModalUserId, showNotifications])
 
   useEffect(() => {
     const trimmed = commandQuery.trim()
@@ -995,13 +1004,49 @@ function AdminScreen({ user, domain, pageAccess, canViewOtherPersonalActivities,
     setSubmitting(true)
     setNotice(null)
     try {
-      await apiRequest('/api/users/invitations', { method: 'POST', body: JSON.stringify({ email: inviteEmail }) })
+      await apiRequest('/api/users/invitations', {
+        method: 'POST',
+        body: JSON.stringify({
+          email: inviteEmail,
+          accessProfiles: inviteProfiles.length > 0 ? inviteProfiles : ['assistencia_tecnica'],
+        }),
+      })
       setInviteEmail('')
+      setInviteProfiles(['assistencia_tecnica'])
       setNotice({ kind: 'success', text: 'Convite criado. A pessoa já pode entrar com a conta Google corporativa.' })
       await loadUsers()
     } catch (error) {
       setNotice({ kind: 'error', text: error instanceof Error ? error.message : 'Não foi possível criar o convite.' })
     } finally { setSubmitting(false) }
+  }
+
+  async function changeAccessProfiles(member: ManagedUser, profileKey: AccessProfileKey, enabled: boolean) {
+    const current = member.accessProfiles && member.accessProfiles.length > 0
+      ? member.accessProfiles
+      : (['assistencia_tecnica', 'pos_obra'] as AccessProfileKey[])
+    const nextProfiles = enabled
+      ? [...new Set([...current, profileKey])]
+      : current.filter((p) => p !== profileKey)
+    if (nextProfiles.length === 0) {
+      setNotice({ kind: 'error', text: 'Cada usuário precisa ter pelo menos um perfil de área selecionado.' })
+      return
+    }
+    setNotice(null)
+    try {
+      const result = await apiRequest<{ accessProfiles: AccessProfileKey[] }>(`/api/users/${member.id}/access-profiles`, {
+        method: 'PATCH',
+        body: JSON.stringify({ profiles: nextProfiles }),
+      })
+      setUsers((list) => list.map((entry) => entry.id === member.id ? { ...entry, accessProfiles: result.accessProfiles } : entry))
+      if (member.id === user.id) {
+        onAccessProfilesUpdated(result.accessProfiles)
+      }
+      const logsResult = await apiRequest<{ logs: AuditLogEntry[] }>('/api/users/audit-logs').catch(() => null)
+      if (logsResult) setAuditLogs(logsResult.logs)
+      setNotice({ kind: 'success', text: `Perfis de acesso de ${member.displayName} atualizados.` })
+    } catch (error) {
+      setNotice({ kind: 'error', text: error instanceof Error ? error.message : 'Não foi possível atualizar os perfis de área.' })
+    }
   }
 
   async function changeStatus(member: ManagedUser) {
@@ -1013,6 +1058,24 @@ function AdminScreen({ user, domain, pageAccess, canViewOtherPersonalActivities,
       setNotice({ kind: 'success', text: status === 'suspended' ? 'Acesso suspenso.' : 'Acesso reativado.' })
     } catch (error) {
       setNotice({ kind: 'error', text: error instanceof Error ? error.message : 'Não foi possível atualizar o acesso.' })
+    }
+  }
+
+  async function setAllPageAccess(member: ManagedUser, pages: AdminPage[]) {
+    setNotice(null)
+    try {
+      await apiRequest(`/api/users/${member.id}/page-access`, {
+        method: 'PATCH',
+        body: JSON.stringify({ pages }),
+      })
+      setUsers((current) => current.map((entry) => entry.id === member.id
+        ? { ...entry, pageAccess: pages, canAccessLegalProcesses: pages.includes('legal-processes') }
+        : entry))
+      const logsResult = await apiRequest<{ logs: AuditLogEntry[] }>('/api/users/audit-logs').catch(() => null)
+      if (logsResult) setAuditLogs(logsResult.logs)
+      setNotice({ kind: 'success', text: `Permissões de páginas atualizadas para ${member.displayName}.` })
+    } catch (error) {
+      setNotice({ kind: 'error', text: error instanceof Error ? error.message : 'Não foi possível atualizar as páginas liberadas.' })
     }
   }
 
@@ -1608,6 +1671,7 @@ function AdminScreen({ user, domain, pageAccess, canViewOtherPersonalActivities,
               users={users}
               loading={loading}
               pageAccess={pageAccess}
+              accessProfiles={accessProfiles}
               onOpenCollaborators={() => openPage('collaborators')}
               onOpenPage={openPage}
             />
@@ -1624,9 +1688,10 @@ function AdminScreen({ user, domain, pageAccess, canViewOtherPersonalActivities,
           ) : page === 'letter-filling' && canAccessPage('letter-filling') ? (
             <TicketLetterPage />
           ) : page === 'schedule' && canAccessPage('schedule') ? (
-            <ProgrammingPage isAdmin={user.role === 'admin'} />
+            <ProgrammingPage isAdmin={user.role === 'admin'} accessProfiles={accessProfiles} />
           ) : page === 'collaborators' && canAccessPage('collaborators') ? (
             <CollaboratorsPage
+              accessProfiles={accessProfiles}
               initialCollaboratorId={initialCollaboratorId}
               onCollaboratorOpened={clearInitialCollaborator}
             />
@@ -1699,13 +1764,39 @@ function AdminScreen({ user, domain, pageAccess, canViewOtherPersonalActivities,
 
           <section className="invite-section" aria-labelledby="invite-heading">
             <div className="invite-copy"><span className="invite-icon"><Mail size={18} /></span><div><h2 id="invite-heading">Convidar para a equipe</h2><p>Somente endereços <strong>@{domain}</strong> podem receber acesso.</p></div></div>
-            <form className="invite-form" onSubmit={inviteUser}><div className="input-wrap invite-input"><Mail size={16} /><input type="email" value={inviteEmail} onChange={(event) => setInviteEmail(event.target.value)} placeholder={`nome@${domain}`} aria-label="E-mail corporativo para convite" required /></div><button className="primary-button invite-submit" type="submit" disabled={submitting}><Plus size={17} />{submitting ? 'Convidando...' : 'Enviar convite'}</button></form>
+            <form className="invite-form" onSubmit={inviteUser}>
+              <div className="input-wrap invite-input"><Mail size={16} /><input type="email" value={inviteEmail} onChange={(event) => setInviteEmail(event.target.value)} placeholder={`nome@${domain}`} aria-label="E-mail corporativo para convite" required /></div>
+              <div className="invite-profile-pills" role="group" aria-label="Perfis de área do convite">
+                {([
+                  { key: 'assistencia_tecnica', label: 'Assistência Técnica' },
+                  { key: 'pos_obra', label: 'Pós-obra' },
+                ] as const).map((item) => {
+                  const checked = inviteProfiles.includes(item.key)
+                  return (
+                    <label key={item.key} className={`access-profile-pill ${checked ? 'is-active' : ''}`}>
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={(e) => {
+                          const next = e.target.checked
+                            ? [...new Set([...inviteProfiles, item.key])]
+                            : inviteProfiles.filter((p) => p !== item.key)
+                          if (next.length > 0) setInviteProfiles(next)
+                        }}
+                      />
+                      <span>{item.label}</span>
+                    </label>
+                  )
+                })}
+              </div>
+              <button className="primary-button invite-submit" type="submit" disabled={submitting}><Plus size={17} />{submitting ? 'Convidando...' : 'Enviar convite'}</button>
+            </form>
           </section>
 
           <section className="directory-section" aria-labelledby="directory-heading">
             <div className="directory-heading"><div><h2 id="directory-heading">Pessoas e permissões</h2><p>{users.length} {users.length === 1 ? 'pessoa cadastrada' : 'pessoas cadastradas'}</p></div><div className="filter-search-actions"><label className="search-box"><Search size={16} /><input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Buscar pessoa" aria-label="Buscar por nome ou e-mail" /></label><button className="filter-clear-button" type="button" disabled={!search} onClick={() => setSearch('')}><X size={14} /> Limpar</button></div></div>
-            <div className="user-table-wrap"><table className="user-table"><thead><tr><th>USUÁRIO</th><th>PERMISSÃO</th><th>PÁGINAS LIBERADAS</th><th>STATUS</th><th>ASSINATURA & PIN</th><th>ÚLTIMO ACESSO</th><th><span className="sr-only">Ações</span></th></tr></thead><tbody>
-              {loading ? <tr><td colSpan={7} className="table-message">Carregando usuários...</td></tr> : filteredUsers.length === 0 ? <tr><td colSpan={7} className="table-message">{users.length ? 'Nenhum resultado para esta busca.' : 'Ainda não há usuários cadastrados.'}</td></tr> : filteredUsers.map((member) => (
+            <div className="user-table-wrap"><table className="user-table"><thead><tr><th>USUÁRIO</th><th>PERMISSÃO</th><th>PERFIL DE ÁREA</th><th>PÁGINAS LIBERADAS</th><th>STATUS</th><th>ASSINATURA & PIN</th><th>ÚLTIMO ACESSO</th><th><span className="sr-only">Ações</span></th></tr></thead><tbody>
+              {loading ? <tr><td colSpan={8} className="table-message">Carregando usuários...</td></tr> : filteredUsers.length === 0 ? <tr><td colSpan={8} className="table-message">{users.length ? 'Nenhum resultado para esta busca.' : 'Ainda não há usuários cadastrados.'}</td></tr> : filteredUsers.map((member) => (
                 <tr key={member.id}>
                   <td><div className="user-cell"><span className={`user-avatar ${member.role === 'admin' ? 'user-avatar-admin' : ''}`}>{member.displayName.slice(0, 1).toUpperCase()}</span><span className="user-identity"><strong>{member.displayName}{member.id === user.id && <span className="you-tag">VOCÊ</span>}</strong><small>{member.email}</small></span></div></td>
                   <td>
@@ -1727,21 +1818,45 @@ function AdminScreen({ user, domain, pageAccess, canViewOtherPersonalActivities,
                       </select>
                     )}
                   </td>
+                  <td>
+                    <div className="user-access-profile-pills" role="group" aria-label={`Perfis de área de ${member.displayName}`}>
+                      {([
+                        { key: 'assistencia_tecnica', label: 'Assistência' },
+                        { key: 'pos_obra', label: 'Pós-obra' },
+                      ] as const).map((item) => {
+                        const memberProfiles = member.accessProfiles && member.accessProfiles.length > 0
+                          ? member.accessProfiles
+                          : (['assistencia_tecnica', 'pos_obra'] as AccessProfileKey[])
+                        const checked = memberProfiles.includes(item.key)
+                        return (
+                          <label
+                            key={item.key}
+                            className={`access-profile-pill ${checked ? 'is-active' : ''} is-${item.key}`}
+                            title={item.key === 'assistencia_tecnica' ? 'Assistência Técnica' : 'Pós-obra'}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              disabled={member.status === 'suspended'}
+                              onChange={(event) => void changeAccessProfiles(member, item.key, event.target.checked)}
+                            />
+                            <span>{item.label}</span>
+                          </label>
+                        )
+                      })}
+                    </div>
+                  </td>
                   <td>{member.role === 'admin' ? <span className="role-label role-admin">Acesso total</span> : (
-                    <details className="user-page-access" onToggle={(event) => {
-                      const details = event.currentTarget
-                      if (details.open) {
-                        window.requestAnimationFrame(() => positionUserPageAccessMenu(details))
-                      }
-                    }}>
-                      <summary>{member.pageAccess.length} de {availablePages.length} páginas</summary>
-                      <div>
-                        {availablePages.map(({ key, label }) => (
-                          <label key={key}><input type="checkbox" checked={member.pageAccess.includes(key)} disabled={member.status === 'suspended'} onChange={(event) => void changePageAccess(member, key, event.target.checked)} /><span>{label}</span></label>
-                        ))}
-                        <label className="personal-activity-view-permission"><input type="checkbox" checked={member.canViewOtherPersonalActivities} disabled={member.status === 'suspended'} onChange={(event) => void changePersonalActivitiesViewAccess(member, event.target.checked)} /><span>Selecionar quadro de outra pessoa</span></label>
-                      </div>
-                    </details>
+                    <button
+                      type="button"
+                      className="user-permissions-trigger"
+                      disabled={member.status === 'suspended'}
+                      onClick={() => setPermissionsModalUserId(member.id)}
+                      title={`Gerenciar páginas liberadas para ${member.displayName}`}
+                    >
+                      <SlidersHorizontal size={13} />
+                      <span>{member.pageAccess.length} de {availablePages.length} páginas</span>
+                    </button>
                   )}</td>
                   <td><span className={`status-pill status-${member.status}`}><i />{member.status === 'active' ? 'Ativo' : member.status === 'invited' ? 'Convite enviado' : 'Suspenso'}</span></td>
                   <td>
@@ -2021,6 +2136,143 @@ function AdminScreen({ user, domain, pageAccess, canViewOtherPersonalActivities,
                 <p className="command-palette-hint">Nenhum resultado encontrado para “{commandQuery}”.</p>
               )}
             </div>
+          </div>
+        </div>
+      )}
+
+      {permissionsModalMember && (
+        <div
+          className="user-permissions-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="user-permissions-modal-title"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) setPermissionsModalUserId(null)
+          }}
+        >
+          <div className="user-permissions-modal">
+            <header className="user-permissions-modal-header">
+              <div className="user-permissions-modal-user">
+                <span className={`user-avatar ${permissionsModalMember.role === 'admin' ? 'user-avatar-admin' : ''}`}>
+                  {permissionsModalMember.displayName.slice(0, 1).toUpperCase()}
+                </span>
+                <div>
+                  <h2 id="user-permissions-modal-title">Permissões de {permissionsModalMember.displayName}</h2>
+                  <p>{permissionsModalMember.email}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                className="icon-button"
+                aria-label="Fechar permissões"
+                onClick={() => setPermissionsModalUserId(null)}
+              >
+                <X size={18} />
+              </button>
+            </header>
+
+            <div className="user-permissions-modal-body">
+              <section className="user-permissions-section">
+                <div className="user-permissions-section-head">
+                  <strong>Perfis de área</strong>
+                  <small>Define quais colaboradores, programações e visão da tela inicial este usuário acessa.</small>
+                </div>
+                <div className="user-access-profile-pills" role="group" aria-label="Perfis de área">
+                  {([
+                    { key: 'assistencia_tecnica', label: 'Assistência Técnica' },
+                    { key: 'pos_obra', label: 'Pós-obra' },
+                  ] as const).map((item) => {
+                    const memberProfiles = permissionsModalMember.accessProfiles && permissionsModalMember.accessProfiles.length > 0
+                      ? permissionsModalMember.accessProfiles
+                      : (['assistencia_tecnica', 'pos_obra'] as AccessProfileKey[])
+                    const checked = memberProfiles.includes(item.key)
+                    return (
+                      <label
+                        key={item.key}
+                        className={`access-profile-pill ${checked ? 'is-active' : ''} is-${item.key}`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          disabled={permissionsModalMember.status === 'suspended'}
+                          onChange={(event) => void changeAccessProfiles(permissionsModalMember, item.key, event.target.checked)}
+                        />
+                        <span>{item.label}</span>
+                      </label>
+                    )
+                  })}
+                </div>
+              </section>
+
+              <section className="user-permissions-section">
+                <div className="user-permissions-section-head user-permissions-section-head-row">
+                  <div>
+                    <strong>Páginas liberadas</strong>
+                    <small>{permissionsModalMember.pageAccess.length} de {availablePages.length} páginas selecionadas</small>
+                  </div>
+                  <div className="user-permissions-bulk-actions">
+                    <button
+                      type="button"
+                      className="text-action-btn"
+                      disabled={permissionsModalMember.status === 'suspended' || permissionsModalMember.pageAccess.length === availablePages.length}
+                      onClick={() => void setAllPageAccess(permissionsModalMember, availablePages.map((p) => p.key))}
+                    >
+                      Marcar todas
+                    </button>
+                    <span>·</span>
+                    <button
+                      type="button"
+                      className="text-action-btn"
+                      disabled={permissionsModalMember.status === 'suspended' || permissionsModalMember.pageAccess.length === 0}
+                      onClick={() => void setAllPageAccess(permissionsModalMember, [])}
+                    >
+                      Limpar
+                    </button>
+                  </div>
+                </div>
+                <div className="user-permissions-pages-grid">
+                  {availablePages.map(({ key, label }) => {
+                    const checked = permissionsModalMember.pageAccess.includes(key)
+                    return (
+                      <label
+                        key={key}
+                        className={`user-permission-check-card ${checked ? 'is-checked' : ''}`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          disabled={permissionsModalMember.status === 'suspended'}
+                          onChange={(event) => void changePageAccess(permissionsModalMember, key, event.target.checked)}
+                        />
+                        <span>{label}</span>
+                      </label>
+                    )
+                  })}
+                </div>
+              </section>
+
+              <section className="user-permissions-section">
+                <div className="user-permissions-section-head">
+                  <strong>Permissões adicionais</strong>
+                </div>
+                <label className={`user-permission-check-card ${permissionsModalMember.canViewOtherPersonalActivities ? 'is-checked' : ''}`}>
+                  <input
+                    type="checkbox"
+                    checked={permissionsModalMember.canViewOtherPersonalActivities}
+                    disabled={permissionsModalMember.status === 'suspended'}
+                    onChange={(event) => void changePersonalActivitiesViewAccess(permissionsModalMember, event.target.checked)}
+                  />
+                  <span>Selecionar quadro de outra pessoa (Minhas atividades)</span>
+                </label>
+              </section>
+            </div>
+
+            <footer className="user-permissions-modal-footer">
+              <span>Alterações salvas automaticamente.</span>
+              <button type="button" className="primary-button" onClick={() => setPermissionsModalUserId(null)}>
+                Concluir
+              </button>
+            </footer>
           </div>
         </div>
       )}

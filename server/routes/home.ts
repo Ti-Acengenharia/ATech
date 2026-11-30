@@ -1,6 +1,12 @@
 import { Router } from 'express'
 import { z } from 'zod'
-import { requireAdmin, requireAuth } from '../auth.js'
+import {
+  getUserAccessProfiles,
+  requireAdmin,
+  requireAuth,
+  resolveUserProfileScope,
+  type TicketsFilterProfileScope,
+} from '../auth.js'
 import { APP_TIMEZONE } from '../config.js'
 import { pool } from '../db.js'
 import { recordAuditLog } from '../services/audit-log.js'
@@ -15,11 +21,31 @@ export interface HomepageTicketsFilterConfig {
   fromYear: number | null
 }
 
+export type HomepageTicketsFilterByProfile = Record<TicketsFilterProfileScope, HomepageTicketsFilterConfig>
+
 const defaultFilterConfig: HomepageTicketsFilterConfig = {
   enterprises: [],
   ticketTypes: [],
   subjects: [],
   fromYear: null,
+}
+
+function sanitizeFilterConfig(val: Partial<HomepageTicketsFilterConfig> | null | undefined): HomepageTicketsFilterConfig {
+  if (!val || typeof val !== 'object') return { ...defaultFilterConfig }
+  return {
+    enterprises: Array.isArray(val.enterprises)
+      ? [...new Set(val.enterprises.map(String).map((s) => s.trim()).filter(Boolean))]
+      : [],
+    ticketTypes: Array.isArray(val.ticketTypes)
+      ? [...new Set(val.ticketTypes.filter((t): t is 'client' | 'condominium' => t === 'client' || t === 'condominium'))]
+      : [],
+    subjects: Array.isArray(val.subjects)
+      ? [...new Set(val.subjects.map(String).map((s) => s.trim()).filter(Boolean))]
+      : [],
+    fromYear: typeof val.fromYear === 'number' && Number.isInteger(val.fromYear) && val.fromYear >= 1990 && val.fromYear <= 2200
+      ? val.fromYear
+      : null,
+  }
 }
 
 // 1.2: Cache em memória de curto prazo (TTL 20s) para evitar sobrecarga simultânea de conexões
@@ -29,32 +55,38 @@ export function invalidateHomeSummaryCache() {
   homeSummaryCache.clear()
 }
 
-async function getHomepageTicketsFilterConfig(): Promise<HomepageTicketsFilterConfig> {
+async function getHomepageTicketsFilterConfigs(): Promise<HomepageTicketsFilterByProfile> {
   try {
-    const result = await pool.query<{ setting_value: HomepageTicketsFilterConfig }>(
-      `SELECT setting_value FROM application_settings WHERE setting_key = 'homepage_active_tickets_filter'`,
+    const result = await pool.query<{ setting_key: string; setting_value: unknown }>(
+      `SELECT setting_key, setting_value
+       FROM application_settings
+       WHERE setting_key IN ('homepage_active_tickets_filter_profiles', 'homepage_active_tickets_filter')`,
     )
-    if (!result.rowCount || !result.rows[0].setting_value) {
-      return defaultFilterConfig
+    const profilesRow = result.rows.find((r) => r.setting_key === 'homepage_active_tickets_filter_profiles')
+    const legacyRow = result.rows.find((r) => r.setting_key === 'homepage_active_tickets_filter')
+    const legacyConfig = sanitizeFilterConfig(legacyRow?.setting_value as Partial<HomepageTicketsFilterConfig> | undefined)
+
+    if (profilesRow && profilesRow.setting_value && typeof profilesRow.setting_value === 'object') {
+      const raw = profilesRow.setting_value as Partial<Record<TicketsFilterProfileScope, Partial<HomepageTicketsFilterConfig>>>
+      return {
+        assistencia_tecnica: raw.assistencia_tecnica ? sanitizeFilterConfig(raw.assistencia_tecnica) : legacyConfig,
+        pos_obra: raw.pos_obra ? sanitizeFilterConfig(raw.pos_obra) : { ...defaultFilterConfig },
+        both: raw.both ? sanitizeFilterConfig(raw.both) : legacyConfig,
+      }
     }
-    const val = result.rows[0].setting_value
+
     return {
-      enterprises: Array.isArray(val.enterprises)
-        ? val.enterprises.map(String).map((s) => s.trim()).filter(Boolean)
-        : [],
-      ticketTypes: Array.isArray(val.ticketTypes)
-        ? val.ticketTypes.filter((t): t is 'client' | 'condominium' => t === 'client' || t === 'condominium')
-        : [],
-      subjects: Array.isArray(val.subjects)
-        ? val.subjects.map(String).map((s) => s.trim()).filter(Boolean)
-        : [],
-      fromYear: typeof val.fromYear === 'number' && Number.isInteger(val.fromYear) && val.fromYear >= 1990 && val.fromYear <= 2200
-        ? val.fromYear
-        : null,
+      assistencia_tecnica: legacyConfig,
+      pos_obra: { ...defaultFilterConfig },
+      both: legacyConfig,
     }
   } catch (err) {
     console.error('Erro ao buscar configuração de filtro de chamados da home:', err)
-    return defaultFilterConfig
+    return {
+      assistencia_tecnica: { ...defaultFilterConfig },
+      pos_obra: { ...defaultFilterConfig },
+      both: { ...defaultFilterConfig },
+    }
   }
 }
 
@@ -63,14 +95,16 @@ router.use(requireAuth)
 router.get('/summary', async (req, res, next) => {
   const user = req.session.user!
 
-  const cacheKey = `${user.id}_${user.role}`
-  const cached = homeSummaryCache.get(cacheKey)
-  if (cached && Date.now() < cached.expiresAt) {
-    res.json(cached.payload)
-    return
-  }
-
   try {
+    const accessProfiles = await getUserAccessProfiles(req)
+    const profileScope = resolveUserProfileScope(accessProfiles)
+
+    const cacheKey = `${user.id}_${user.role}_${profileScope}`
+    const cached = homeSummaryCache.get(cacheKey)
+    if (cached && Date.now() < cached.expiresAt) {
+      res.json(cached.payload)
+      return
+    }
     const todayDateStr = new Intl.DateTimeFormat('en-CA', {
       timeZone: programmingTimeZone,
       year: 'numeric',
@@ -102,7 +136,8 @@ router.get('/summary', async (req, res, next) => {
       // Tickets
       canAccess('tickets')
         ? (async () => {
-            const filterConfig = await getHomepageTicketsFilterConfig()
+            const allConfigs = await getHomepageTicketsFilterConfigs()
+            const filterConfig = allConfigs[profileScope]
             const conditions: string[] = []
             const values: (string | number | string[])[] = [todayDateStr]
 
@@ -172,17 +207,19 @@ router.get('/summary', async (req, res, next) => {
           })
         : Promise.resolve(null),
 
-      // Schedule Count
+      // Schedule Count (filtrado pelo perfil de área do usuário)
       canAccess('schedule')
         ? pool.query<{ total_today: number; collaborators_count: number }>(
             `SELECT
                COUNT(DISTINCT p.id)::int AS total_today,
                COUNT(DISTINCT p.collaborator_id)::int AS collaborators_count
              FROM ticket_programming p
+             JOIN collaborators c ON c.id = p.collaborator_id
              WHERE p.starts_at < (($1::date + interval '1 day') AT TIME ZONE '${programmingTimeZone}')
                AND p.ends_at > ($1::date AT TIME ZONE '${programmingTimeZone}')
-               AND (p.cancelled = FALSE OR p.cancelled IS NULL)`,
-            [todayDateStr],
+               AND (p.cancelled = FALSE OR p.cancelled IS NULL)
+               AND COALESCE(c.cost_center, 'assistencia_tecnica') = ANY($2::text[])`,
+            [todayDateStr, accessProfiles],
           ).then((r) => r.rows[0] ?? { total_today: 0, collaborators_count: 0 })
           .catch((err) => {
             console.error('Erro ao consultar contagem de programação:', err)
@@ -190,7 +227,7 @@ router.get('/summary', async (req, res, next) => {
           })
         : Promise.resolve(null),
 
-      // Today Appointments List
+      // Today Appointments List (filtrado pelo perfil de área do usuário)
       canAccess('schedule')
         ? pool.query<{
             id: string
@@ -229,8 +266,9 @@ router.get('/summary', async (req, res, next) => {
              WHERE p.starts_at < (($1::date + interval '1 day') AT TIME ZONE '${programmingTimeZone}')
                AND p.ends_at > ($1::date AT TIME ZONE '${programmingTimeZone}')
                AND (p.cancelled = FALSE OR p.cancelled IS NULL)
+               AND COALESCE(c.cost_center, 'assistencia_tecnica') = ANY($2::text[])
              ORDER BY p.starts_at ASC, p.id ASC`,
-            [todayDateStr],
+            [todayDateStr, accessProfiles],
           ).then((r) => r.rows)
           .catch((err) => {
             console.error('Erro ao consultar lista de agendamentos de hoje:', err)
@@ -273,8 +311,9 @@ router.get('/summary', async (req, res, next) => {
              JOIN collaborators c ON c.id = a.collaborator_id
              WHERE a.start_date <= $1::date AND a.end_date >= $1::date
                AND (c.termination_date IS NULL OR c.termination_date > $1::date)
+               AND COALESCE(c.cost_center, 'assistencia_tecnica') = ANY($2::text[])
              ORDER BY c.name ASC`,
-            [todayDateStr],
+            [todayDateStr, accessProfiles],
           ).then((r) => r.rows)
           .catch((err) => {
             console.error('Erro ao consultar ausências de hoje:', err)
@@ -300,6 +339,8 @@ router.get('/summary', async (req, res, next) => {
 
     const responsePayload = {
       todayDate: todayDateStr,
+      profileScope,
+      accessProfiles,
       user: {
         id: user.id,
         displayName: user.displayName,
@@ -370,7 +411,7 @@ router.get('/summary', async (req, res, next) => {
 
 router.get('/tickets-filter-config', requireAdmin, async (_req, res, next) => {
   try {
-    const config = await getHomepageTicketsFilterConfig()
+    const configs = await getHomepageTicketsFilterConfigs()
 
     const [enterprisesResult, subjectsResult, yearsResult] = await Promise.all([
       pool.query<{ value: string }>(
@@ -405,7 +446,8 @@ router.get('/tickets-filter-config', requireAdmin, async (_req, res, next) => {
     }
 
     res.json({
-      config,
+      config: configs.both,
+      configs,
       options: {
         enterprises: enterprisesResult.rows.map((r) => r.value),
         subjects: subjectsResult.rows.map((r) => r.value),
@@ -421,12 +463,30 @@ router.get('/tickets-filter-config', requireAdmin, async (_req, res, next) => {
   }
 })
 
-const updateFilterConfigSchema = z.object({
+const singleFilterConfigSchema = z.object({
   enterprises: z.array(z.string().trim().max(240)).default([]),
   ticketTypes: z.array(z.enum(['client', 'condominium'])).default([]),
   subjects: z.array(z.string().trim().max(240)).default([]),
   fromYear: z.number().int().min(1990).max(2200).nullable().optional(),
 })
+
+const updateFilterConfigSchema = z.union([
+  z.object({
+    profileScope: z.enum(['assistencia_tecnica', 'pos_obra', 'both']),
+    enterprises: z.array(z.string().trim().max(240)).default([]),
+    ticketTypes: z.array(z.enum(['client', 'condominium'])).default([]),
+    subjects: z.array(z.string().trim().max(240)).default([]),
+    fromYear: z.number().int().min(1990).max(2200).nullable().optional(),
+  }),
+  z.object({
+    configs: z.object({
+      assistencia_tecnica: singleFilterConfigSchema,
+      pos_obra: singleFilterConfigSchema,
+      both: singleFilterConfigSchema,
+    }),
+  }),
+  singleFilterConfigSchema,
+])
 
 router.put('/tickets-filter-config', async (req, res, next) => {
   const user = req.session.user!
@@ -441,22 +501,37 @@ router.put('/tickets-filter-config', async (req, res, next) => {
     return
   }
 
-  const cleanConfig: HomepageTicketsFilterConfig = {
-    enterprises: [...new Set(parsed.data.enterprises.map((e) => e.trim()).filter(Boolean))],
-    ticketTypes: [...new Set(parsed.data.ticketTypes)],
-    subjects: [...new Set(parsed.data.subjects.map((s) => s.trim()).filter(Boolean))],
-    fromYear: parsed.data.fromYear ?? null,
-  }
-
   try {
+    const currentConfigs = await getHomepageTicketsFilterConfigs()
+    let nextConfigs: HomepageTicketsFilterByProfile
+
+    if ('configs' in parsed.data) {
+      nextConfigs = {
+        assistencia_tecnica: sanitizeFilterConfig(parsed.data.configs.assistencia_tecnica),
+        pos_obra: sanitizeFilterConfig(parsed.data.configs.pos_obra),
+        both: sanitizeFilterConfig(parsed.data.configs.both),
+      }
+    } else if ('profileScope' in parsed.data) {
+      nextConfigs = {
+        ...currentConfigs,
+        [parsed.data.profileScope]: sanitizeFilterConfig(parsed.data),
+      }
+    } else {
+      const clean = sanitizeFilterConfig(parsed.data)
+      nextConfigs = {
+        ...currentConfigs,
+        both: clean,
+      }
+    }
+
     await pool.query(
       `INSERT INTO application_settings (setting_key, setting_value, updated_at, updated_by)
-       VALUES ('homepage_active_tickets_filter', $1::jsonb, now(), $2)
+       VALUES ('homepage_active_tickets_filter_profiles', $1::jsonb, now(), $2)
        ON CONFLICT (setting_key) DO UPDATE
        SET setting_value = EXCLUDED.setting_value,
            updated_at = now(),
            updated_by = EXCLUDED.updated_by`,
-      [JSON.stringify(cleanConfig), user.id],
+      [JSON.stringify(nextConfigs), user.id],
     )
 
     invalidateHomeSummaryCache()
@@ -466,15 +541,16 @@ router.put('/tickets-filter-config', async (req, res, next) => {
       actorName: user.displayName,
       action: 'homepage_tickets_filter_updated',
       resourceType: 'application_setting',
-      resourceId: 'homepage_active_tickets_filter',
-      summary: 'Filtro global de chamados ativos da Homepage atualizado',
-      metadata: { ...cleanConfig },
+      resourceId: 'homepage_active_tickets_filter_profiles',
+      summary: 'Filtros de chamados ativos da Homepage por perfil atualizados',
+      metadata: { ...nextConfigs },
     })
 
     res.json({
       success: true,
-      config: cleanConfig,
-      message: 'Filtro da homepage configurado com sucesso.',
+      config: nextConfigs.both,
+      configs: nextConfigs,
+      message: 'Filtros da homepage configurados com sucesso.',
     })
   } catch (error) {
     next(error)
@@ -490,10 +566,13 @@ router.get('/quick-search', async (req, res, next) => {
   }
 
   try {
-    const accessResult = await pool.query<{ page_key: string }>(
-      `SELECT page_key FROM user_page_access WHERE user_id = $1`,
-      [user.id],
-    )
+    const [accessResult, accessProfiles] = await Promise.all([
+      pool.query<{ page_key: string }>(
+        `SELECT page_key FROM user_page_access WHERE user_id = $1`,
+        [user.id],
+      ),
+      getUserAccessProfiles(req),
+    ])
     const allowedPages = new Set(accessResult.rows.map((r) => r.page_key))
     const canAccess = (pageKey: string) => user.role === 'admin' || allowedPages.has(pageKey)
 
@@ -550,12 +629,13 @@ router.get('/quick-search', async (req, res, next) => {
             `SELECT c.id::text, c.name, c.nickname, COALESCE(r.label, c.role) AS role_label
              FROM collaborators c
              LEFT JOIN collaborator_roles r ON r.role_key = c.role
-             WHERE lower(c.name) LIKE $1
+             WHERE (lower(c.name) LIKE $1
                 OR lower(c.nickname) LIKE $1
-                OR lower(COALESCE(c.registration_number, '')) LIKE $1
+                OR lower(COALESCE(c.registration_number, '')) LIKE $1)
+               AND COALESCE(c.cost_center, 'assistencia_tecnica') = ANY($2::text[])
              ORDER BY lower(c.name), c.id
              LIMIT 6`,
-            [likeTerm],
+            [likeTerm, accessProfiles],
           ).then((r) => r.rows)
         : Promise.resolve([]),
     ])

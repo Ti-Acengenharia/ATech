@@ -1,16 +1,18 @@
 import { Router } from 'express'
 import { z } from 'zod'
 import { env } from '../config.js'
-import { pageAccessKeys, requireAdmin } from '../auth.js'
+import { accessProfileKeys, pageAccessKeys, requireAdmin } from '../auth.js'
 import { pool } from '../db.js'
-import type { ManagedUser, UserStatus } from '../domain/user.js'
+import type { AccessProfileKey, ManagedUser, UserStatus } from '../domain/user.js'
 import { recordAuditLog } from '../services/audit-log.js'
 import { broadcastSyncEvent } from '../services/sync-events.js'
+import { invalidateHomeSummaryCache } from './home.js'
 
 const router = Router()
 
 const invitationSchema = z.object({
   email: z.string().email().transform((email) => email.trim().toLowerCase()),
+  accessProfiles: z.array(z.enum(accessProfileKeys)).min(1).max(accessProfileKeys.length).optional(),
 })
 
 const statusSchema = z.object({
@@ -23,6 +25,10 @@ const roleSchema = z.object({
 
 const pageAccessSchema = z.object({
   pages: z.array(z.enum(pageAccessKeys)).max(pageAccessKeys.length),
+})
+
+const accessProfilesSchema = z.object({
+  profiles: z.array(z.enum(accessProfileKeys)).min(1, 'Selecione pelo menos um perfil de área.').max(accessProfileKeys.length),
 })
 
 router.use(requireAdmin)
@@ -40,6 +46,7 @@ router.get('/', async (_req, res, next) => {
       can_access_legal_processes: boolean
       can_view_other_personal_activities: boolean
       page_access: string[]
+      access_profiles: string[]
       has_pin: boolean
       has_signature: boolean
       is_pin_locked: boolean
@@ -54,7 +61,11 @@ router.get('/', async (_req, res, next) => {
               COALESCE((
                 SELECT array_agg(p.page_key ORDER BY p.page_key)
                 FROM user_page_access p WHERE p.user_id = u.id
-              ), ARRAY[]::varchar[]) AS page_access
+              ), ARRAY[]::varchar[]) AS page_access,
+              COALESCE((
+                SELECT array_agg(ap.profile_key ORDER BY ap.profile_key)
+                FROM user_access_profiles ap WHERE ap.user_id = u.id
+              ), ARRAY[]::varchar[]) AS access_profiles
               , COALESCE((
                 SELECT can_view_others FROM user_personal_activity_permissions p WHERE p.user_id = u.id
               ), FALSE) AS can_view_other_personal_activities
@@ -62,21 +73,27 @@ router.get('/', async (_req, res, next) => {
        ORDER BY CASE u.role WHEN 'admin' THEN 0 ELSE 1 END, u.created_at DESC`,
     )
 
-    const users: ManagedUser[] = result.rows.map((user) => ({
-      id: user.id,
-      email: user.email,
-      displayName: user.display_name,
-      role: user.role,
-      status: user.status,
-      createdAt: user.created_at.toISOString(),
-      lastLoginAt: user.last_login_at?.toISOString() ?? null,
-      canAccessLegalProcesses: user.can_access_legal_processes,
-      pageAccess: user.role === 'admin' ? [...pageAccessKeys] : user.page_access,
-      canViewOtherPersonalActivities: user.can_view_other_personal_activities,
-      hasPin: user.has_pin,
-      hasSignature: user.has_signature,
-      isPinLocked: user.is_pin_locked,
-    }))
+    const users: ManagedUser[] = result.rows.map((user) => {
+      const validProfiles = user.access_profiles.filter(
+        (k): k is AccessProfileKey => k === 'assistencia_tecnica' || k === 'pos_obra',
+      )
+      return {
+        id: user.id,
+        email: user.email,
+        displayName: user.display_name,
+        role: user.role,
+        status: user.status,
+        createdAt: user.created_at.toISOString(),
+        lastLoginAt: user.last_login_at?.toISOString() ?? null,
+        canAccessLegalProcesses: user.can_access_legal_processes,
+        pageAccess: user.role === 'admin' ? [...pageAccessKeys] : user.page_access,
+        accessProfiles: validProfiles.length > 0 ? validProfiles : [...accessProfileKeys],
+        canViewOtherPersonalActivities: user.can_view_other_personal_activities,
+        hasPin: user.has_pin,
+        hasSignature: user.has_signature,
+        isPinLocked: user.is_pin_locked,
+      }
+    })
     res.json({ users })
   } catch (error) {
     next(error)
@@ -175,6 +192,16 @@ router.post('/invitations', async (req, res, next) => {
        ON CONFLICT (user_id, page_key) DO NOTHING`,
       [user.id, req.session.user!.id],
     )
+
+    const initialProfiles = [...new Set(parsed.data.accessProfiles ?? ['assistencia_tecnica'])]
+    for (const profileKey of initialProfiles) {
+      await pool.query(
+        `INSERT INTO user_access_profiles (user_id, profile_key, granted_by)
+         VALUES ($1, $2, $3)
+         ON CONFLICT (user_id, profile_key) DO NOTHING`,
+        [user.id, profileKey, req.session.user!.id],
+      )
+    }
 
     await recordAuditLog({
       actorUserId: req.session.user!.id,
@@ -597,6 +624,63 @@ router.post('/:id/reset-signature-pin', async (req, res, next) => {
     await client.query('COMMIT')
     void broadcastSyncEvent({ scope: 'users', action: 'update' })
     res.json({ success: true, message: 'PIN e assinatura resetados com sucesso.' })
+  } catch (error) {
+    await client.query('ROLLBACK')
+    next(error)
+  } finally {
+    client.release()
+  }
+})
+
+router.patch('/:id/access-profiles', async (req, res, next) => {
+  const userId = z.coerce.number().int().positive().safeParse(req.params.id)
+  const parsed = accessProfilesSchema.safeParse(req.body)
+  if (!userId.success || !parsed.success) {
+    res.status(400).json({ error: parsed.success ? 'Usuário inválido.' : parsed.error.issues[0]?.message ?? 'Perfis inválidos.' })
+    return
+  }
+
+  const uniqueProfiles = [...new Set(parsed.data.profiles)].sort() as AccessProfileKey[]
+  const client = await pool.connect()
+  try {
+    await client.query('BEGIN')
+    const existing = await client.query<{ id: number; email: string; display_name: string }>(
+      'SELECT id, email, display_name FROM users WHERE id = $1 FOR UPDATE',
+      [userId.data],
+    )
+    if (!existing.rowCount) {
+      await client.query('ROLLBACK')
+      res.status(404).json({ error: 'Usuário não encontrado.' })
+      return
+    }
+
+    await client.query('DELETE FROM user_access_profiles WHERE user_id = $1', [userId.data])
+    for (const profileKey of uniqueProfiles) {
+      await client.query(
+        `INSERT INTO user_access_profiles (user_id, profile_key, granted_by)
+         VALUES ($1, $2, $3)`,
+        [userId.data, profileKey, req.session.user!.id],
+      )
+    }
+
+    const labels = uniqueProfiles.map((k) => (k === 'pos_obra' ? 'Pós-obra' : 'Assistência Técnica'))
+    await recordAuditLog(
+      {
+        actorUserId: req.session.user!.id,
+        actorName: req.session.user!.displayName,
+        action: 'user_access_profiles_updated',
+        resourceType: 'user',
+        resourceId: String(userId.data),
+        summary: `Perfis de acesso de ${existing.rows[0].display_name} atualizados para: ${labels.join(' + ')}`,
+        metadata: { targetUserId: userId.data, profiles: uniqueProfiles },
+      },
+      client,
+    )
+
+    await client.query('COMMIT')
+    invalidateHomeSummaryCache()
+    void broadcastSyncEvent({ scope: 'users', action: 'update' })
+    res.json({ accessProfiles: uniqueProfiles })
   } catch (error) {
     await client.query('ROLLBACK')
     next(error)

@@ -150,6 +150,8 @@ function getWorkerInitials(name: string) {
 }
 
 interface HomeSummaryData {
+  profileScope?: 'assistencia_tecnica' | 'pos_obra' | 'both'
+  accessProfiles?: ('assistencia_tecnica' | 'pos_obra')[]
   user: {
     id: number
     displayName: string
@@ -210,6 +212,7 @@ interface HomeDashboardProps {
   users: ManagedUser[]
   loading: boolean
   pageAccess: AdminPage[]
+  accessProfiles?: ('assistencia_tecnica' | 'pos_obra')[]
   onOpenCollaborators: () => void
   onOpenPage: (page: AdminPage) => void
 }
@@ -219,9 +222,23 @@ export default function HomeDashboard({
   users: _users,
   loading: _loading,
   pageAccess,
+  accessProfiles = ['assistencia_tecnica', 'pos_obra'],
   onOpenCollaborators,
   onOpenPage,
 }: HomeDashboardProps) {
+  const profilesKey = accessProfiles.join(',')
+  const effectiveScope: 'assistencia_tecnica' | 'pos_obra' | 'both' =
+    accessProfiles.includes('assistencia_tecnica') && accessProfiles.includes('pos_obra')
+      ? 'both'
+      : accessProfiles.includes('pos_obra')
+        ? 'pos_obra'
+        : 'assistencia_tecnica'
+  const profileBadgeLabel =
+    effectiveScope === 'both'
+      ? 'Assistência Técnica + Pós-obra'
+      : effectiveScope === 'pos_obra'
+        ? 'Pós-obra'
+        : 'Assistência Técnica'
   const canAccess = (key: AdminPage) => user.role === 'admin' || pageAccess.includes(key)
   const canAccessCollaborators = canAccess('collaborators')
   const canAccessSchedule = canAccess('schedule')
@@ -292,7 +309,7 @@ export default function HomeDashboard({
 
   useEffect(() => {
     loadHomeSummary()
-  }, [loadHomeSummary])
+  }, [loadHomeSummary, profilesKey])
 
   useLiveSync(['programming', 'tickets', 'collaborators', 'legal-processes'], () => {
     loadHomeSummary()
@@ -311,7 +328,7 @@ export default function HomeDashboard({
     return () => {
       cancelled = true
     }
-  }, [canAccessCollaborators])
+  }, [canAccessCollaborators, profilesKey])
 
   // Formatadores de data e hora para agendamentos
   const formatTimeRange = (startsAt: string, endsAt: string) => {
@@ -613,6 +630,10 @@ export default function HomeDashboard({
               <span>·</span>
               <span className="home-hero-role">
                 {user.role === 'admin' ? 'Administrador do Sistema' : 'Equipe Operacional'}
+              </span>
+              <span>·</span>
+              <span className="home-hero-role" title="Perfil de acesso ativo na tela inicial, colaboradores e programação">
+                Perfil: {profileBadgeLabel}
               </span>
             </p>
           </div>

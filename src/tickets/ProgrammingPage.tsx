@@ -503,7 +503,15 @@ function formatShortDatePt(value: string) {
   return `${day}/${month}`
 }
 
-export default function ProgrammingPage({ isAdmin = false }: { isAdmin?: boolean } = {}) {
+export default function ProgrammingPage({
+  isAdmin = false,
+  accessProfiles = ['assistencia_tecnica', 'pos_obra'],
+}: {
+  isAdmin?: boolean
+  accessProfiles?: ('assistencia_tecnica' | 'pos_obra')[]
+} = {}) {
+  const canSeeAssistencia = accessProfiles.includes('assistencia_tecnica')
+  const canSeePosObra = accessProfiles.includes('pos_obra')
   const programmingFormRef = useRef<HTMLElement>(null)
   const [date, setDate] = useState(() => {
     if (typeof window !== 'undefined') {
@@ -525,7 +533,17 @@ export default function ProgrammingPage({ isAdmin = false }: { isAdmin?: boolean
     window.addEventListener('popstate', checkUrlDate)
     return () => window.removeEventListener('popstate', checkUrlDate)
   }, [date])
-  const [programmingType, setProgrammingType] = useState<'general' | 'foreman' | 'post_work'>('general')
+  const [programmingType, setProgrammingType] = useState<'general' | 'foreman' | 'post_work'>(() =>
+    canSeeAssistencia ? 'general' : 'post_work',
+  )
+
+  useEffect(() => {
+    if (programmingType === 'post_work' && !canSeePosObra && canSeeAssistencia) {
+      setProgrammingType('general')
+    } else if ((programmingType === 'general' || programmingType === 'foreman') && !canSeeAssistencia && canSeePosObra) {
+      setProgrammingType('post_work')
+    }
+  }, [programmingType, canSeeAssistencia, canSeePosObra])
   const [postWorkPdfModalOpen, setPostWorkPdfModalOpen] = useState(false)
   const [postWorkPdfMode, setPostWorkPdfMode] = useState<'all' | 'specific'>('all')
   const [postWorkPdfSelectedIds, setPostWorkPdfSelectedIds] = useState<string[]>([])
@@ -1247,9 +1265,15 @@ export default function ProgrammingPage({ isAdmin = false }: { isAdmin?: boolean
 
         {viewMode === 'daily' && (
           <nav className="programming-tabs" aria-label="Vertentes da programação">
-            <button type="button" className={programmingType === 'general' ? 'is-active' : ''} aria-pressed={programmingType === 'general'} onClick={() => { setProgrammingType('general'); setShowForm(false); setEditingAppointment(null) }}>Assistência Técnica</button>
-            <button type="button" className={programmingType === 'foreman' ? 'is-active' : ''} aria-pressed={programmingType === 'foreman'} onClick={() => { setProgrammingType('foreman'); setShowForm(false); setEditingAppointment(null) }}>Encarregados</button>
-            <button type="button" className={programmingType === 'post_work' ? 'is-active' : ''} aria-pressed={programmingType === 'post_work'} onClick={() => { setProgrammingType('post_work'); setShowForm(false); setEditingAppointment(null) }}>Pós-obra</button>
+            {canSeeAssistencia && (
+              <>
+                <button type="button" className={programmingType === 'general' ? 'is-active' : ''} aria-pressed={programmingType === 'general'} onClick={() => { setProgrammingType('general'); setShowForm(false); setEditingAppointment(null) }}>Assistência Técnica</button>
+                <button type="button" className={programmingType === 'foreman' ? 'is-active' : ''} aria-pressed={programmingType === 'foreman'} onClick={() => { setProgrammingType('foreman'); setShowForm(false); setEditingAppointment(null) }}>Encarregados</button>
+              </>
+            )}
+            {canSeePosObra && (
+              <button type="button" className={programmingType === 'post_work' ? 'is-active' : ''} aria-pressed={programmingType === 'post_work'} onClick={() => { setProgrammingType('post_work'); setShowForm(false); setEditingAppointment(null) }}>Pós-obra</button>
+            )}
           </nav>
         )}
       </div>

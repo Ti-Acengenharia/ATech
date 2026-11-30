@@ -472,9 +472,26 @@ router.post('/statuses', async (req, res, next) => {
 })
 
 router.delete('/statuses/:id', async (req, res, next) => {
+  if (req.session.user?.role !== 'admin') {
+    res.status(403).json({ error: 'Apenas administradores podem excluir fases do fluxo jurídico.' })
+    return
+  }
   const statusId = idSchema.safeParse(req.params.id)
   if (!statusId.success) {
     res.status(400).json({ error: 'Identificador de status inválido.' })
+    return
+  }
+  const rawTarget = req.body?.targetStatusId ?? req.query.targetStatusId
+  const targetParsed = rawTarget !== undefined && rawTarget !== '' && rawTarget !== null
+    ? idSchema.safeParse(rawTarget)
+    : null
+  if (targetParsed && !targetParsed.success) {
+    res.status(400).json({ error: 'Fase de destino inválida.' })
+    return
+  }
+  const targetStatusId = targetParsed?.success ? targetParsed.data : null
+  if (targetStatusId && targetStatusId === statusId.data) {
+    res.status(400).json({ error: 'Escolha uma fase de destino diferente da fase excluída.' })
     return
   }
   const client = await pool.connect()
@@ -487,23 +504,61 @@ router.delete('/statuses/:id', async (req, res, next) => {
       res.status(409).json({ error: 'Mantenha pelo menos um status cadastrado.' })
       return
     }
-    const result = await client.query(
-      `DELETE FROM legal_process_statuses s
-       WHERE s.id = $1
-         AND NOT EXISTS (SELECT 1 FROM legal_processes p WHERE p.status_id = s.id)
-         AND NOT EXISTS (SELECT 1 FROM legal_process_children c WHERE c.status_id = s.id)
-       RETURNING s.id`,
+    const existingStatus = await client.query<{ id: number; name: string }>(
+      'SELECT id::int AS id, name FROM legal_process_statuses WHERE id = $1',
       [statusId.data],
     )
-    if (!result.rowCount) {
-      const exists = await client.query('SELECT 1 FROM legal_process_statuses WHERE id = $1', [statusId.data])
+    if (!existingStatus.rowCount) {
       await client.query('ROLLBACK')
-      res.status(exists.rowCount ? 409 : 404).json({
-        error: exists.rowCount ? 'Mova os processos e processos filhos deste status antes de excluí-lo.' : 'Status não encontrado.',
-      })
+      res.status(404).json({ error: 'Status não encontrado.' })
       return
     }
+    const usage = await client.query<{ process_count: number; child_count: number }>(
+      `SELECT
+         (SELECT count(*)::int FROM legal_processes WHERE status_id = $1) AS process_count,
+         (SELECT count(*)::int FROM legal_process_children WHERE status_id = $1) AS child_count`,
+      [statusId.data],
+    )
+    const inUseCount = (usage.rows[0]?.process_count ?? 0) + (usage.rows[0]?.child_count ?? 0)
+    if (inUseCount > 0) {
+      if (!targetStatusId) {
+        await client.query('ROLLBACK')
+        res.status(409).json({
+          error: `Existem ${inUseCount} processo(s) vinculado(s) a esta fase. Escolha uma fase de destino para migrá-los antes de excluir.`,
+          inUseCount,
+          requiresMigration: true,
+        })
+        return
+      }
+      const targetExists = await client.query<{ id: number; name: string }>(
+        'SELECT id::int AS id, name FROM legal_process_statuses WHERE id = $1',
+        [targetStatusId],
+      )
+      if (!targetExists.rowCount) {
+        await client.query('ROLLBACK')
+        res.status(404).json({ error: 'Fase de destino não encontrada.' })
+        return
+      }
+      await client.query(
+        'UPDATE legal_processes SET status_id = $1, updated_at = now() WHERE status_id = $2',
+        [targetStatusId, statusId.data],
+      )
+      await client.query(
+        'UPDATE legal_process_children SET status_id = $1 WHERE status_id = $2',
+        [targetStatusId, statusId.data],
+      )
+    }
+    await client.query('DELETE FROM legal_process_statuses WHERE id = $1', [statusId.data])
     await client.query('COMMIT')
+    await recordAuditLog({
+      actorUserId: req.session.user!.id,
+      actorName: req.session.user!.displayName,
+      action: 'legal_status_deleted',
+      resourceType: 'legal_process_status',
+      resourceId: String(statusId.data),
+      summary: `Fase jurídica excluída: ${existingStatus.rows[0].name}${targetStatusId ? ` (migrados ${inUseCount} registro(s))` : ''}`,
+      metadata: { statusName: existingStatus.rows[0].name, targetStatusId, migratedCount: inUseCount },
+    })
     res.status(204).end()
   } catch (error) {
     await client.query('ROLLBACK')
@@ -513,8 +568,28 @@ router.delete('/statuses/:id', async (req, res, next) => {
   }
 })
 
-router.get('/', async (_req, res, next) => {
+router.get('/', async (req, res, next) => {
   try {
+    const archivedFilter = typeof req.query.archived === 'string' ? req.query.archived : 'active'
+    const limitRaw = typeof req.query.limit === 'string' ? Number(req.query.limit) : null
+    const offsetRaw = typeof req.query.offset === 'string' ? Number(req.query.offset) : 0
+    const limit = limitRaw && Number.isInteger(limitRaw) && limitRaw > 0 ? Math.min(limitRaw, 500) : null
+    const offset = Number.isInteger(offsetRaw) && offsetRaw >= 0 ? offsetRaw : 0
+
+    const whereClauses: string[] = []
+    if (archivedFilter === 'active') {
+      whereClauses.push('p.archived_at IS NULL')
+    } else if (archivedFilter === 'archived') {
+      whereClauses.push('p.archived_at IS NOT NULL')
+    }
+    const whereSql = whereClauses.length ? `WHERE ${whereClauses.join(' AND ')}` : ''
+    const params: unknown[] = []
+    let paginationSql = ''
+    if (limit !== null) {
+      params.push(limit, offset)
+      paginationSql = `LIMIT $${params.length - 1} OFFSET $${params.length}`
+    }
+
     const result = await pool.query(
       `SELECT p.id::int AS id, p.title, p.process_number, p.status_id::int AS status_id, s.name AS status_name, s.color AS status_color,
               p.enterprise_key,
@@ -522,6 +597,10 @@ router.get('/', async (_req, res, next) => {
               p.start_date, p.end_date, p.description, p.case_value::text, p.claimant,
               p.drive_url, p.notebook_url, p.distribution_date, p.is_demo,
               p.created_at, p.updated_at, p.conclusion_result, p.conclusion_summary,
+              p.archived_at, p.archived_by::int AS archived_by, p.archive_reason,
+              COALESCE(archiver.display_name, '') AS archived_by_name,
+              (SELECT min(c.movement_date) FROM legal_process_children c WHERE c.process_id = p.id AND NOT c.is_done AND c.movement_date IS NOT NULL) AS next_movement_date,
+              (SELECT min(pay.due_date) FROM legal_process_payments pay WHERE pay.process_id = p.id AND NOT pay.is_paid AND pay.due_date IS NOT NULL) AS next_payment_due_date,
               COALESCE((
                 SELECT json_agg(json_build_object('id', tag.id::int, 'name', tag.name, 'color', tag.color)
                                 ORDER BY lower(tag.name), tag.id)
@@ -550,6 +629,7 @@ router.get('/', async (_req, res, next) => {
               (SELECT count(*)::int FROM legal_process_payments pay WHERE pay.process_id = p.id) AS payment_count
        FROM legal_processes p
        JOIN legal_process_statuses s ON s.id = p.status_id
+       LEFT JOIN users archiver ON archiver.id = p.archived_by
        LEFT JOIN LATERAL (
          SELECT min(source.enterprise_name) AS enterprise_name
          FROM (
@@ -562,7 +642,10 @@ router.get('/', async (_req, res, next) => {
            WHERE i.enterprise_key = p.enterprise_key
          ) source
        ) enterprise ON TRUE
-       ORDER BY s.position, p.updated_at DESC, p.id DESC`,
+       ${whereSql}
+       ORDER BY s.position, p.updated_at DESC, p.id DESC
+       ${paginationSql}`,
+      params,
     )
     res.json({ processes: result.rows })
   } catch (error) {
@@ -637,6 +720,9 @@ router.get('/:id', async (req, res, next) => {
               p.claimant, p.drive_url AS "driveUrl", p.notebook_url AS "notebookUrl",
               p.distribution_date AS "distributionDate", p.is_demo AS "isDemo",
               p.conclusion_result AS "conclusionResult", p.conclusion_summary AS "conclusionSummary",
+              p.archived_at AS "archivedAt", p.archived_by::int AS "archivedBy", p.archive_reason AS "archiveReason",
+              COALESCE(archiver.display_name, '') AS "archivedByName",
+              p.created_at AS "createdAt", p.updated_at AS "updatedAt",
               COALESCE((SELECT json_agg(json_build_object(
                 'id', tag.id::int, 'name', tag.name, 'color', tag.color
               ) ORDER BY lower(tag.name), tag.id)
@@ -705,6 +791,7 @@ router.get('/:id', async (req, res, next) => {
                         WHERE process_id = p.id AND is_paid), 0)::text AS "paidTotal",
               COALESCE((SELECT sum(amount) FROM legal_process_payments WHERE process_id = p.id AND NOT is_paid), 0)::text AS "pendingPaymentTotal"
        FROM legal_processes p
+       LEFT JOIN users archiver ON archiver.id = p.archived_by
        LEFT JOIN LATERAL (
          SELECT min(source.enterprise_name) AS enterprise_name
          FROM (
@@ -1160,7 +1247,133 @@ router.patch('/:id/reopen', async (req, res, next) => {
   }
 })
 
+router.patch('/:id/assignees', async (req, res, next) => {
+  const processId = idSchema.safeParse(req.params.id)
+  const parsed = z.object({ assigneeIds: z.array(idSchema).max(100) }).safeParse(req.body)
+  if (!processId.success || !parsed.success) {
+    res.status(400).json({ error: 'Identificador ou responsáveis inválidos.' })
+    return
+  }
+  const assignees = [...new Set(parsed.data.assigneeIds)]
+  const client = await pool.connect()
+  try {
+    await client.query('BEGIN')
+    const exists = await client.query('SELECT id FROM legal_processes WHERE id = $1 FOR UPDATE', [processId.data])
+    if (!exists.rowCount) {
+      await client.query('ROLLBACK')
+      res.status(404).json({ error: 'Processo não encontrado.' })
+      return
+    }
+    if (assignees.length) {
+      const activeUsers = await client.query(
+        `SELECT id FROM users WHERE id = ANY($1::bigint[]) AND status = 'active'`,
+        [assignees],
+      )
+      if (activeUsers.rowCount !== assignees.length) {
+        await client.query('ROLLBACK')
+        res.status(400).json({ error: 'Selecione somente responsáveis com acesso ativo.' })
+        return
+      }
+    }
+    await client.query('DELETE FROM legal_process_assignees WHERE process_id = $1', [processId.data])
+    for (const userId of assignees) {
+      await client.query('INSERT INTO legal_process_assignees (process_id, user_id) VALUES ($1, $2)', [processId.data, userId])
+    }
+    await client.query('UPDATE legal_processes SET updated_at = now() WHERE id = $1', [processId.data])
+    await client.query('COMMIT')
+    res.status(204).end()
+  } catch (error) {
+    await client.query('ROLLBACK')
+    next(error)
+  } finally {
+    client.release()
+  }
+})
+
+router.patch('/:id/archive', async (req, res, next) => {
+  const processId = idSchema.safeParse(req.params.id)
+  const parsed = z.object({ reason: z.string().trim().max(500).optional().default('') }).safeParse(req.body ?? {})
+  if (!processId.success || !parsed.success) {
+    res.status(400).json({ error: 'Dados de arquivamento inválidos.' })
+    return
+  }
+  try {
+    const result = await pool.query<{ id: string; title: string; process_number: string }>(
+      `UPDATE legal_processes
+       SET archived_at = now(), archived_by = $2, archive_reason = $3, updated_at = now()
+       WHERE id = $1 AND archived_at IS NULL
+       RETURNING id::text, title, process_number`,
+      [processId.data, req.session.user!.id, parsed.data.reason],
+    )
+    if (!result.rowCount) {
+      const exists = await pool.query('SELECT archived_at FROM legal_processes WHERE id = $1', [processId.data])
+      if (!exists.rowCount) {
+        res.status(404).json({ error: 'Processo não encontrado.' })
+        return
+      }
+      res.status(409).json({ error: 'Este processo já está arquivado.' })
+      return
+    }
+    const archived = result.rows[0]
+    await recordAuditLog({
+      actorUserId: req.session.user!.id,
+      actorName: req.session.user!.displayName,
+      action: 'legal_process_archived',
+      resourceType: 'legal_process',
+      resourceId: archived.id,
+      summary: `Processo jurídico arquivado: ${archived.process_number || archived.title}`,
+      metadata: { title: archived.title, processNumber: archived.process_number, reason: parsed.data.reason },
+    })
+    res.status(204).end()
+  } catch (error) {
+    next(error)
+  }
+})
+
+router.patch('/:id/unarchive', async (req, res, next) => {
+  const processId = idSchema.safeParse(req.params.id)
+  if (!processId.success) {
+    res.status(400).json({ error: 'Identificador de processo inválido.' })
+    return
+  }
+  try {
+    const result = await pool.query<{ id: string; title: string; process_number: string }>(
+      `UPDATE legal_processes
+       SET archived_at = NULL, archived_by = NULL, archive_reason = '', updated_at = now()
+       WHERE id = $1 AND archived_at IS NOT NULL
+       RETURNING id::text, title, process_number`,
+      [processId.data],
+    )
+    if (!result.rowCount) {
+      const exists = await pool.query('SELECT archived_at FROM legal_processes WHERE id = $1', [processId.data])
+      if (!exists.rowCount) {
+        res.status(404).json({ error: 'Processo não encontrado.' })
+        return
+      }
+      res.status(409).json({ error: 'Este processo não está arquivado.' })
+      return
+    }
+    const restored = result.rows[0]
+    await recordAuditLog({
+      actorUserId: req.session.user!.id,
+      actorName: req.session.user!.displayName,
+      action: 'legal_process_unarchived',
+      resourceType: 'legal_process',
+      resourceId: restored.id,
+      summary: `Processo jurídico desarquivado: ${restored.process_number || restored.title}`,
+      metadata: { title: restored.title, processNumber: restored.process_number },
+    })
+    res.status(204).end()
+  } catch (error) {
+    next(error)
+  }
+})
+
 router.delete('/:id', async (req, res, next) => {
+  if (req.session.user?.role !== 'admin') {
+    res.status(403).json({ error: 'Apenas administradores podem excluir definitivamente um processo jurídico. Utilize a opção Arquivar.' })
+    return
+  }
   const processId = idSchema.safeParse(req.params.id)
   if (!processId.success) {
     res.status(400).json({ error: 'Identificador de processo inválido.' })
@@ -1420,10 +1633,19 @@ router.post('/:id/payments/:paymentId/attachments', async (req, res, next) => {
   const contentType = parsed.data.contentType.toLowerCase()
   const content = Buffer.from(parsed.data.contentBase64, 'base64')
   const allowedTypes = ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'] as const
+  const mimeExtensions: Record<string, string[]> = {
+    'application/pdf': ['.pdf'],
+    'image/jpeg': ['.jpg', '.jpeg'],
+    'image/png': ['.png'],
+    'image/webp': ['.webp'],
+  }
   const signatureCheck = validateBinaryFileSignature(content, contentType, allowedTypes)
-  if (!safeName || !signatureCheck.valid || !content.length || content.length > 5 * 1024 * 1024 ||
+  const lowerName = safeName.toLowerCase()
+  const expectedExts = mimeExtensions[contentType] ?? []
+  const extMatches = expectedExts.length === 0 || expectedExts.some((ext) => lowerName.endsWith(ext))
+  if (!safeName || !signatureCheck.valid || !extMatches || !content.length || content.length > 5 * 1024 * 1024 ||
       content.toString('base64') !== parsed.data.contentBase64) {
-    res.status(400).json({ error: 'Anexe PDF ou imagem JPEG, PNG ou WebP válida de até 5 MiB.' })
+    res.status(400).json({ error: 'Anexe PDF ou imagem JPEG, PNG ou WebP válida de até 5 MiB com extensão compatível.' })
     return
   }
   try {
