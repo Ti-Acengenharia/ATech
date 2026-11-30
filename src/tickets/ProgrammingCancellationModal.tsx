@@ -39,6 +39,7 @@ export interface ProgrammingTargetForCancellation {
   enterprise?: string
   block?: string
   unit?: string
+  common_area_location?: string
 }
 
 interface CollaboratorOption {
@@ -299,6 +300,12 @@ export default function ProgrammingCancellationModal({
       endDate: rescheduleDate,
       excludeId: String(appointment.id),
     })
+    if (appointment.ticket_id && appointment.enterprise?.trim()) {
+      params.set('enterprise', appointment.enterprise.trim())
+      if (appointment.block?.trim()) params.set('block', appointment.block.trim())
+      if (appointment.unit?.trim()) params.set('unit', appointment.unit.trim())
+      if (appointment.common_area_location?.trim()) params.set('commonAreaLocation', appointment.common_area_location.trim())
+    }
 
     apiRequest<{
       appointments: AvailabilityEntry[]

@@ -1533,13 +1533,48 @@ router.patch('/:id/completion', async (req, res, next) => {
     }
     updates.push('updated_at = now()')
     values.push(programmingId.data)
-    const result = await pool.query(
-      `UPDATE ticket_programming SET ${updates.join(', ')} WHERE id = $${idx}`,
+    const result = await pool.query<{
+      id: string
+      ticket_id: string | null
+      starts_at: Date
+      ends_at: Date
+    }>(
+      `UPDATE ticket_programming
+       SET ${updates.join(', ')}
+       WHERE id = $${idx}
+       RETURNING id, ticket_id, starts_at, ends_at`,
       values,
     )
     if (!result.rowCount) {
       res.status(404).json({ error: 'Programação não encontrada.' })
       return
+    }
+    const updatedRow = result.rows[0]
+    // Ao marcar a programação de um chamado específico como realizada, conclui também a equipe no mesmo chamado, dia e horário
+    if (parsed.data.completed === true && updatedRow.ticket_id !== null) {
+      const teamUpdates: string[] = ['completed = TRUE']
+      const teamValues: (boolean | string | Date | number)[] = []
+      let teamIdx = 1
+      if (parsed.data.completionTermDelivered !== undefined) {
+        teamUpdates.push(`completion_term_delivered = $${teamIdx++}`)
+        teamValues.push(parsed.data.completionTermDelivered)
+      }
+      teamUpdates.push('updated_at = now()')
+      const ticketParam = teamIdx++
+      const startsParam = teamIdx++
+      const endsParam = teamIdx++
+      const excludeParam = teamIdx++
+      teamValues.push(updatedRow.ticket_id, updatedRow.starts_at, updatedRow.ends_at, programmingId.data)
+      await pool.query(
+        `UPDATE ticket_programming
+         SET ${teamUpdates.join(', ')}
+         WHERE ticket_id = $${ticketParam}
+           AND starts_at = $${startsParam}
+           AND ends_at = $${endsParam}
+           AND id <> $${excludeParam}
+           AND (cancelled = FALSE OR cancelled IS NULL)`,
+        teamValues,
+      )
     }
     invalidateHomeSummaryCache()
     void broadcastSyncEvent({ scope: 'programming', action: 'completion_updated', entityId: programmingId.data })
@@ -1629,7 +1664,11 @@ router.post('/:id/cancel', requireAuth, async (req, res, next) => {
       cancelled: boolean
     }>(
       `SELECT p.id, p.ticket_id, p.legal_process_id, p.collaborator_id, p.activity_description,
-              p.enterprise, p.block, p.unit, p.common_area_location, p.materials, p.equipment, p.tools,
+              COALESCE(NULLIF(btrim(p.enterprise), ''), t.enterprise, '') AS enterprise,
+              COALESCE(NULLIF(btrim(p.block), ''), t.block, '') AS block,
+              COALESCE(NULLIF(btrim(p.unit), ''), t.unit, '') AS unit,
+              COALESCE(p.common_area_location, '') AS common_area_location,
+              p.materials, p.equipment, p.tools,
               p.standalone_location, p.starts_at, p.ends_at, p.programming_type,
               COALESCE(p.is_finalization, FALSE) AS is_finalization,
               COALESCE(p.completion_term_delivered, FALSE) AS completion_term_delivered,
@@ -1710,8 +1749,8 @@ router.post('/:id/cancel', requireAuth, async (req, res, next) => {
         return
       }
 
-      const targetCollabRes = await client.query<{ id: string; name: string; role: string; is_on_leave: boolean }>(
-        `SELECT id, name, role, is_on_leave FROM collaborators
+      const targetCollabRes = await client.query<{ id: string; name: string; role: string; cost_center: string; is_on_leave: boolean }>(
+        `SELECT id, name, role, COALESCE(cost_center, 'assistencia_tecnica') AS cost_center, is_on_leave FROM collaborators
          WHERE id = $1 AND (termination_date IS NULL OR termination_date > CURRENT_DATE)`,
         [targetCollabId],
       )
@@ -1728,9 +1767,23 @@ router.post('/:id/cancel', requireAuth, async (req, res, next) => {
         return
       }
 
-      const targetProgrammingType = targetCollab.role === 'encarregado' ? 'foreman' : 'general'
+      const targetProgrammingType: 'general' | 'foreman' | 'post_work' =
+        targetCollab.role === 'encarregado'
+          ? 'foreman'
+          : targetCollab.cost_center === 'pos_obra'
+            ? 'post_work'
+            : 'general'
 
-      // Validar disponibilidade ignorando a própria atividade que está sendo cancelada (excludeId = programmingId.data)
+      const cancelUnitContext: UnitContext | null = existing.ticket_id
+        ? {
+            enterprise: existing.enterprise,
+            block: existing.block,
+            unit: existing.unit,
+            commonAreaLocation: existing.common_area_location,
+          }
+        : null
+
+      // Validar disponibilidade ignorando a própria atividade e outros chamados da mesma unidade
       const conflicts = await validateAvailability(
         client,
         targetCollabId,
@@ -1739,6 +1792,7 @@ router.post('/:id/cancel', requireAuth, async (req, res, next) => {
         targetStartsAt,
         targetEndsAt,
         programmingId.data,
+        cancelUnitContext,
       )
       if (conflicts.length) {
         await client.query('ROLLBACK')
@@ -1906,15 +1960,29 @@ router.post('/:id/reactivate', requireAuth, async (req, res, next) => {
       id: string
       ticket_id: string | null
       collaborator_id: string
-      programming_type: 'general' | 'foreman'
+      programming_type: 'general' | 'foreman' | 'post_work'
       starts_at: Date
       ends_at: Date
       cancelled: boolean
       collaborator_name: string
+      collaborator_role: string
+      collaborator_cost_center: string
+      enterprise: string
+      block: string
+      unit: string
+      common_area_location: string
     }>(
       `SELECT p.id, p.ticket_id, p.collaborator_id, p.programming_type, p.starts_at, p.ends_at,
-              COALESCE(p.cancelled, FALSE) as cancelled, c.name as collaborator_name
+              COALESCE(p.cancelled, FALSE) AS cancelled,
+              c.name AS collaborator_name,
+              c.role AS collaborator_role,
+              COALESCE(c.cost_center, 'assistencia_tecnica') AS collaborator_cost_center,
+              COALESCE(NULLIF(btrim(p.enterprise), ''), t.enterprise, '') AS enterprise,
+              COALESCE(NULLIF(btrim(p.block), ''), t.block, '') AS block,
+              COALESCE(NULLIF(btrim(p.unit), ''), t.unit, '') AS unit,
+              COALESCE(p.common_area_location, '') AS common_area_location
        FROM ticket_programming p
+       LEFT JOIN tickets t ON t.source_id = p.ticket_id
        JOIN collaborators c ON c.id = p.collaborator_id
        WHERE p.id = $1 FOR UPDATE OF p`,
       [programmingId.data],
@@ -1924,20 +1992,38 @@ router.post('/:id/reactivate', requireAuth, async (req, res, next) => {
       res.status(404).json({ error: 'Programação não encontrada.' })
       return
     }
-    if (!existing.rows[0].cancelled) {
+    const row = existing.rows[0]
+    if (!row.cancelled) {
       await client.query('ROLLBACK')
       res.status(400).json({ error: 'Esta atividade não está cancelada.' })
       return
     }
 
+    const reactivateProgrammingType: 'general' | 'foreman' | 'post_work' =
+      row.collaborator_role === 'encarregado'
+        ? 'foreman'
+        : row.collaborator_cost_center === 'pos_obra'
+          ? 'post_work'
+          : 'general'
+
+    const reactivateUnitContext: UnitContext | null = row.ticket_id
+      ? {
+          enterprise: row.enterprise,
+          block: row.block,
+          unit: row.unit,
+          commonAreaLocation: row.common_area_location,
+        }
+      : null
+
     const conflicts = await validateAvailability(
       client,
-      Number(existing.rows[0].collaborator_id),
-      existing.rows[0].programming_type,
-      existing.rows[0].ticket_id ? Number(existing.rows[0].ticket_id) : null,
-      new Date(existing.rows[0].starts_at),
-      new Date(existing.rows[0].ends_at),
+      Number(row.collaborator_id),
+      reactivateProgrammingType,
+      row.ticket_id ? Number(row.ticket_id) : null,
+      new Date(row.starts_at),
+      new Date(row.ends_at),
       programmingId.data,
+      reactivateUnitContext,
     )
     if (conflicts.length) {
       await client.query('ROLLBACK')
