@@ -413,6 +413,9 @@ export default function CollaboratorsPage({
   const [selectedReportType, setSelectedReportType] = useState<'list' | 'uniforms' | 'report' | 'absences' | null>(null)
   const [selectedReportCollaborator, setSelectedReportCollaborator] = useState('')
   const [reportCollaborators, setReportCollaborators] = useState<Collaborator[]>([])
+  const [uniformReportSelectedIds, setUniformReportSelectedIds] = useState<string[]>([])
+  const [uniformReportSearch, setUniformReportSearch] = useState('')
+  const [uniformReportOnlyActive, setUniformReportOnlyActive] = useState(true)
   const [report, setReport] = useState<CollaboratorReport | null>(null)
   const [reportLoading, setReportLoading] = useState(false)
   const [deletingId, setDeletingId] = useState<string | null>(null)
@@ -1114,9 +1117,12 @@ export default function CollaboratorsPage({
   async function beginReportSelection() {
     setSelectedReportType(null)
     setSelectedReportCollaborator('')
+    setUniformReportSearch('')
+    setUniformReportOnlyActive(true)
     try {
       const result = await apiRequest<{ collaborators: Collaborator[] }>('/api/collaborators?search=&role=all&status=all&limit=5000')
       setReportCollaborators(result.collaborators)
+      setUniformReportSelectedIds(result.collaborators.filter((c) => c.is_active).map((c) => c.id))
       setReportPickerOpen(true)
     } catch (error) {
       setNotice({ kind: 'error', text: error instanceof Error ? error.message : 'Não foi possível carregar a lista de colaboradores.' })
@@ -1137,6 +1143,15 @@ export default function CollaboratorsPage({
         return
       }
       void openReport(selectedReportCollaborator)
+      return
+    }
+    if (selectedReportType === 'uniforms') {
+      if (!uniformReportSelectedIds.length) {
+        setReportPickerOpen(true)
+        setNotice({ kind: 'error', text: 'Selecione pelo menos um colaborador para emitir o relatório de fardamento.' })
+        return
+      }
+      void downloadPdf('uniforms', uniformReportSelectedIds)
       return
     }
     void downloadPdf(selectedReportType)
@@ -1297,7 +1312,7 @@ export default function CollaboratorsPage({
     }
   }
 
-  async function downloadPdf(kind: 'list' | 'uniforms' | 'report') {
+  async function downloadPdf(kind: 'list' | 'uniforms' | 'report', selectedIds?: string[]) {
     try {
       const [{ jsPDF }, logoDataUrl] = await Promise.all([
         import('jspdf'),
@@ -1305,7 +1320,9 @@ export default function CollaboratorsPage({
       ])
       const document = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' })
       if (kind === 'report' && !report) throw new Error('Abra a ficha do colaborador antes de gerar o PDF.')
-      const people = kind === 'report' ? [] : (await apiRequest<{ collaborators: Collaborator[] }>('/api/collaborators?search=&role=all&status=all&limit=5000')).collaborators
+      const allPeople = kind === 'report' ? [] : (await apiRequest<{ collaborators: Collaborator[] }>('/api/collaborators?search=&role=all&status=all&limit=5000')).collaborators
+      const selectedIdSet = selectedIds && selectedIds.length > 0 ? new Set(selectedIds) : null
+      const people = selectedIdSet ? allPeople.filter((p) => selectedIdSet.has(p.id)) : allPeople
       if (kind !== 'report' && !people.length) {
         setNotice({ kind: 'error', text: 'Não há colaboradores para incluir neste relatório.' })
         return
@@ -1575,6 +1592,169 @@ export default function CollaboratorsPage({
           }
           y += 18
         }
+
+        if (kind === 'uniforms') {
+          // Planilha consolidada de totais por tamanho (Camisas, Calças e Botas) com observação dos colaboradores
+          const shirtOrder = ['PP', 'P', 'M', 'G', 'GG', 'XG', 'XGG', 'EG', 'EGG']
+          const sortShirtSizes = (a: string, b: string) => {
+            const ia = shirtOrder.indexOf(a.toUpperCase())
+            const ib = shirtOrder.indexOf(b.toUpperCase())
+            if (ia !== -1 && ib !== -1) return ia - ib
+            if (ia !== -1) return -1
+            if (ib !== -1) return 1
+            return a.localeCompare(b, 'pt-BR', { numeric: true })
+          }
+          const sortNumericSizes = (a: string, b: string) => a.localeCompare(b, 'pt-BR', { numeric: true })
+
+          const shirtMap = new Map<string, { shortQty: number; longQty: number; names: string[] }>()
+          const pantsMap = new Map<string, string[]>()
+          const bootMap = new Map<string, string[]>()
+
+          for (const person of people) {
+            if (person.shirt_size) {
+              const key = person.shirt_size.trim()
+              const entry = shirtMap.get(key) ?? { shortQty: 0, longQty: 0, names: [] }
+              entry.shortQty += Number(person.shirt_short_sleeve_qty || 0)
+              entry.longQty += Number(person.shirt_long_sleeve_qty || 0)
+              entry.names.push(person.name)
+              shirtMap.set(key, entry)
+            }
+            if (person.pants_size !== null && String(person.pants_size).trim() !== '') {
+              const key = String(person.pants_size).trim()
+              const list = pantsMap.get(key) ?? []
+              list.push(person.name)
+              pantsMap.set(key, list)
+            }
+            if (person.boot_size !== null && String(person.boot_size).trim() !== '') {
+              const key = String(person.boot_size).trim()
+              const list = bootMap.get(key) ?? []
+              list.push(person.name)
+              bootMap.set(key, list)
+            }
+          }
+
+          interface SummaryRow {
+            item: string
+            size: string
+            total: string
+            observation: string
+          }
+
+          const summaryRows: SummaryRow[] = []
+
+          for (const size of Array.from(shirtMap.keys()).sort(sortShirtSizes)) {
+            const entry = shirtMap.get(size)!
+            const totalShirts = entry.shortQty + entry.longQty
+            const totalText = totalShirts > 0
+              ? `${totalShirts} (${entry.shortQty} curta · ${entry.longQty} longa)`
+              : `${entry.names.length} colab.`
+            summaryRows.push({
+              item: 'Camisa',
+              size,
+              total: totalText,
+              observation: entry.names.join(', '),
+            })
+          }
+
+          for (const size of Array.from(pantsMap.keys()).sort(sortNumericSizes)) {
+            const names = pantsMap.get(size)!
+            summaryRows.push({
+              item: 'Calça',
+              size,
+              total: String(names.length),
+              observation: names.join(', '),
+            })
+          }
+
+          for (const size of Array.from(bootMap.keys()).sort(sortNumericSizes)) {
+            const names = bootMap.get(size)!
+            summaryRows.push({
+              item: 'Bota',
+              size,
+              total: String(names.length),
+              observation: names.join(', '),
+            })
+          }
+
+          if (summaryRows.length > 0) {
+            y += 4
+            drawSection(`Resumo consolidado por tamanho (${people.length} colaborador${people.length === 1 ? '' : 'es'})`)
+
+            const colItemW = 28
+            const colSizeW = 24
+            const colTotalW = 54
+            const colObsW = contentWidth - colItemW - colSizeW - colTotalW
+            const colItemX = margin
+            const colSizeX = colItemX + colItemW
+            const colTotalX = colSizeX + colSizeW
+            const colObsX = colTotalX + colTotalW
+
+            const drawSummaryTableHeader = () => {
+              ensureSpace(14)
+              document.setFillColor(232, 241, 249)
+              document.setDrawColor(198, 214, 229)
+              document.rect(margin, y, contentWidth, 8, 'FD')
+              document.line(colSizeX, y, colSizeX, y + 8)
+              document.line(colTotalX, y, colTotalX, y + 8)
+              document.line(colObsX, y, colObsX, y + 8)
+              document.setFont('helvetica', 'bold')
+              document.setFontSize(7.5)
+              document.setTextColor(38, 89, 129)
+              document.text('ITEM', colItemX + 2.5, y + 5.3)
+              document.text('TAMANHO', colSizeX + 2.5, y + 5.3)
+              document.text('TOTAL', colTotalX + 2.5, y + 5.3)
+              document.text('OBSERVAÇÃO (COLABORADORES)', colObsX + 2.5, y + 5.3)
+              y += 8
+            }
+
+            drawSummaryTableHeader()
+
+            summaryRows.forEach((row, idx) => {
+              document.setFont('helvetica', 'normal')
+              document.setFontSize(7.5)
+              const obsLines = document.splitTextToSize(row.observation, colObsW - 5) as string[]
+              const rowH = Math.max(8, obsLines.length * 3.8 + 4)
+
+              if (y + rowH > pageHeight - 17) {
+                addPage()
+                drawSummaryTableHeader()
+              }
+
+              if (idx % 2 === 1) {
+                document.setFillColor(248, 251, 254)
+              } else {
+                document.setFillColor(255, 255, 255)
+              }
+              document.setDrawColor(214, 224, 234)
+              document.rect(margin, y, contentWidth, rowH, 'FD')
+              document.line(colSizeX, y, colSizeX, y + rowH)
+              document.line(colTotalX, y, colTotalX, y + rowH)
+              document.line(colObsX, y, colObsX, y + rowH)
+
+              document.setFont('helvetica', 'bold')
+              document.setFontSize(7.8)
+              document.setTextColor(35, 65, 91)
+              document.text(row.item, colItemX + 2.5, y + 5)
+
+              document.setFont('helvetica', 'bold')
+              document.setTextColor(15, 59, 153)
+              document.text(row.size, colSizeX + 2.5, y + 5)
+
+              document.setFont('helvetica', 'bold')
+              document.setTextColor(40, 63, 84)
+              document.text(row.total, colTotalX + 2.5, y + 5)
+
+              document.setFont('helvetica', 'normal')
+              document.setFontSize(7.5)
+              document.setTextColor(64, 84, 102)
+              obsLines.forEach((line, lineIdx) => {
+                document.text(line, colObsX + 2.5, y + 4.8 + lineIdx * 3.8)
+              })
+
+              y += rowH
+            })
+          }
+        }
       }
       for (let page = 1; page <= document.getNumberOfPages(); page += 1) {
         document.setPage(page)
@@ -1765,6 +1945,115 @@ export default function CollaboratorsPage({
               <button className={`collaborator-report-picker-option ${selectedReportType === 'report' ? 'is-selected' : ''}`} type="button" aria-pressed={selectedReportType === 'report'} onClick={() => setSelectedReportType('report')}><ShieldAlert size={20} /><span><strong>Ficha individual</strong><small>Dados pessoais, histórico e assinaturas; o acesso fica auditado.</small></span></button>
               <button className={`collaborator-report-picker-option ${selectedReportType === 'absences' ? 'is-selected' : ''}`} type="button" aria-pressed={selectedReportType === 'absences'} onClick={() => setSelectedReportType('absences')}><CalendarX2 size={20} /><span><strong>Relatório de faltas e atestados</strong><small>Consolidado por período de afastamentos médicos e faltas da equipe.</small></span></button>
             </div>
+            {selectedReportType === 'uniforms' && (() => {
+              const q = uniformReportSearch.trim().toLocaleLowerCase('pt-BR')
+              const visiblePeople = reportCollaborators.filter((p) => {
+                if (uniformReportOnlyActive && !p.is_active) return false
+                if (!q) return true
+                const hay = `${p.name} ${p.nickname || ''} ${roleLabel(p.role, roleOptions, p.role_label)}`.toLocaleLowerCase('pt-BR')
+                return hay.includes(q)
+              })
+              const selectedSet = new Set(uniformReportSelectedIds)
+              const togglePerson = (id: string) => {
+                setUniformReportSelectedIds((prev) =>
+                  prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
+                )
+              }
+              return (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginTop: '12px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+                    <span style={{ fontSize: '0.82rem', fontWeight: 700, color: '#0f2742' }}>
+                      Colaboradores no relatório ({uniformReportSelectedIds.length} selecionado{uniformReportSelectedIds.length === 1 ? '' : 's'})
+                    </span>
+                    <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                      <button
+                        type="button"
+                        className="text-action-btn"
+                        onClick={() => setUniformReportSelectedIds(visiblePeople.map((p) => p.id))}
+                      >
+                        Selecionar visíveis ({visiblePeople.length})
+                      </button>
+                      <button
+                        type="button"
+                        className="text-action-btn"
+                        onClick={() => setUniformReportSelectedIds([])}
+                      >
+                        Limpar
+                      </button>
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
+                    <input
+                      type="search"
+                      value={uniformReportSearch}
+                      onChange={(e) => setUniformReportSearch(e.target.value)}
+                      placeholder="Filtrar colaborador por nome ou função..."
+                      style={{ flex: '1 1 200px', minHeight: '34px', padding: '6px 10px', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '0.84rem' }}
+                    />
+                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '0.8rem', color: '#334155', cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={uniformReportOnlyActive}
+                        onChange={(e) => setUniformReportOnlyActive(e.target.checked)}
+                      />
+                      <span>Apenas ativos</span>
+                    </label>
+                  </div>
+                  <div
+                    style={{
+                      maxHeight: '220px',
+                      overflowY: 'auto',
+                      border: '1px solid #dbe5f0',
+                      borderRadius: '10px',
+                      background: '#f8fafc',
+                      padding: '6px',
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))',
+                      gap: '4px',
+                    }}
+                  >
+                    {visiblePeople.length === 0 ? (
+                      <div style={{ padding: '12px', fontSize: '0.82rem', color: '#64748b', gridColumn: '1 / -1', textAlign: 'center' }}>
+                        Nenhum colaborador encontrado para este filtro.
+                      </div>
+                    ) : (
+                      visiblePeople.map((person) => {
+                        const checked = selectedSet.has(person.id)
+                        return (
+                          <label
+                            key={person.id}
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: '8px',
+                              padding: '6px 8px',
+                              borderRadius: '7px',
+                              background: checked ? '#eff6ff' : '#ffffff',
+                              border: `1px solid ${checked ? '#93c5fd' : '#e2e8f0'}`,
+                              cursor: 'pointer',
+                              fontSize: '0.8rem',
+                            }}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => togglePerson(person.id)}
+                            />
+                            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              <strong style={{ color: '#0f2742' }}>{person.name}</strong>
+                              <small style={{ display: 'block', color: '#64748b', fontSize: '0.72rem' }}>
+                                {roleLabel(person.role, roleOptions, person.role_label)}
+                                {!person.is_active ? ' · Desligado' : ''}
+                              </small>
+                            </span>
+                          </label>
+                        )
+                      })
+                    )}
+                  </div>
+                </div>
+              )
+            })()}
             {selectedReportType === 'absences' && (
               <div className="absence-report-picker-filters" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', marginTop: '12px' }}>
                 <label className="form-field"><span>Data inicial *</span><input type="date" value={absenceReportStartDate} onChange={(e) => setAbsenceReportStartDate(e.target.value)} required /></label>
@@ -1774,7 +2063,7 @@ export default function CollaboratorsPage({
               </div>
             )}
             {selectedReportType === 'report' && <label className="form-field"><span>Colaborador *</span><select value={selectedReportCollaborator} onChange={(event) => setSelectedReportCollaborator(event.target.value)}><option value="">Selecione</option>{reportCollaborators.map((person) => <option key={person.id} value={person.id}>{person.name} · {roleLabel(person.role, roleOptions, person.role_label)}</option>)}</select></label>}
-            <footer className="dialog-footer"><button className="secondary-button" type="button" onClick={() => setReportPickerOpen(false)}>Cancelar</button><button className="primary-button" type="button" disabled={!selectedReportType || (selectedReportType === 'report' && !selectedReportCollaborator)} onClick={confirmReportSelection}>Continuar</button></footer>
+            <footer className="dialog-footer"><button className="secondary-button" type="button" onClick={() => setReportPickerOpen(false)}>Cancelar</button><button className="primary-button" type="button" disabled={!selectedReportType || (selectedReportType === 'report' && !selectedReportCollaborator) || (selectedReportType === 'uniforms' && uniformReportSelectedIds.length === 0)} onClick={confirmReportSelection}>Continuar</button></footer>
           </section>
         </div>
       )}

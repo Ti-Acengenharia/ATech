@@ -29,6 +29,7 @@ export const APP_VERSION_HISTORY: VersionRelease[] = [
           'Conclusão sincronizada de equipe na Programação: ao marcar como realizada a atividade de um colaborador, os demais colegas escalados no mesmo chamado, data e horário também são marcados como concluídos automaticamente.',
           'Protocolo clicável e exibição da Equipe diretamente na tela de Programação (Visão Diária, Visão Semanal e Busca Global), abrindo o chamado em nova guia e listando os colegas no formato Nome (Função).',
           'Evolução de Processos Jurídicos: arquivamento/desarquivamento de processos (com exclusão definitiva restrita a administradores), edição de cores e reordenação de etapas (desktop e mobile) e Dashboard Jurídico com drill-down e exportação em PDF.',
+          'Relatório de Fardamentos e Tamanhos: seleção personalizada dos colaboradores incluídos no PDF (com busca rápida e filtro de ativos) e planilha consolidada ao final com o total de camisas, calças e botas por tamanho e coluna de observação listando os respectivos colaboradores.',
         ],
       },
       {
