@@ -375,13 +375,14 @@ const cvcrmVisitSyncSettingsSchema = z.object({
   enabled: z.boolean(),
   declarationVisibility: z.enum(['private', 'public']),
   reportVisibility: z.enum(['private', 'public']),
+  completionTermVisibility: z.enum(['private', 'public']).default('private'),
 })
 
 router.put('/cvcrm-visit-sync', requireAdmin, async (req, res, next) => {
   const parsed = cvcrmVisitSyncSettingsSchema.safeParse(req.body)
   if (!parsed.success) {
     res.status(400).json({
-      error: parsed.error.issues[0]?.message ?? 'Parâmetros inválidos para o envio de visitas ao CVCRM.',
+      error: parsed.error.issues[0]?.message ?? 'Parâmetros inválidos para o envio de documentos ao CVCRM.',
     })
     return
   }
@@ -396,7 +397,7 @@ router.put('/cvcrm-visit-sync', requireAdmin, async (req, res, next) => {
       action: 'settings_update',
       resourceType: 'system_settings',
       resourceId: 'cvcrm_visit_sync_settings',
-      summary: `Atualizou envio automático de visitas ao CVCRM (${updated.enabled ? 'Ativado' : 'Desativado'} | Declaração: ${updated.declarationVisibility === 'public' ? 'Pública' : 'Privada'} | Relatório: ${updated.reportVisibility === 'public' ? 'Público' : 'Privado'}).`,
+      summary: `Atualizou envio de documentos ao CVCRM (${updated.enabled ? 'Visitas Ativado' : 'Visitas Desativado'} | Declaração AT001: ${updated.declarationVisibility === 'public' ? 'Pública' : 'Privada'} | Relatório AT002: ${updated.reportVisibility === 'public' ? 'Público' : 'Privado'} | Finalização AT003: ${updated.completionTermVisibility === 'public' ? 'Público' : 'Privado'}).`,
       metadata: parsed.data,
     })
 

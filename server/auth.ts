@@ -47,6 +47,7 @@ export const pageAccessKeys = [
   'warranties',
   'legal-processes',
   'personal-activities',
+  'maintenances',
 ] as const
 
 export type PageAccessKey = typeof pageAccessKeys[number]

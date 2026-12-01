@@ -91,6 +91,9 @@ try {
     '069_collaborator_cost_center_and_multi_ticket_programming.sql',
     '070_legal_processes_archive.sql',
     '071_user_access_profiles.sql',
+    '072_maintenances.sql',
+    '073_maintenances_kind.sql',
+    '074_completion_term_drafts.sql',
   ]
 
   let newlyAppliedCount = 0

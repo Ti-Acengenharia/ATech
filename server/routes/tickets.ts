@@ -9,6 +9,7 @@ import { evaluateTicketWarranty } from '../services/warranties.js'
 import { broadcastSyncEvent } from '../services/sync-events.js'
 import { validateBinaryFileSignature } from '../services/file-validation.js'
 import { createUnifiedTicketTask, syncPersonalActivityFromSource } from '../services/unified-tasks.js'
+import { getCvcrmVisitSyncSettings, sendCvcrmVisitDocumentComment } from '../services/cvcrm-visit-sync.js'
 import {
   fetchAndImportCvcrmTicketByProtocol,
   fetchCvcrmTicketByProtocol,
@@ -1630,10 +1631,82 @@ router.delete('/:id/attachments/:attachmentId', async (req, res, next) => {
   }
 })
 
+router.get('/:id/completion-terms/draft', async (req, res, next) => {
+  const ticketId = ticketIdSchema.safeParse(req.params.id)
+  if (!ticketId.success) {
+    res.status(400).json({ error: 'Identificador de chamado inválido.' })
+    return
+  }
+  try {
+    const result = await pool.query<{
+      service_start_date: string
+      activities: string
+      client_name: string
+      client_document: string
+      updated_at: string
+    }>(
+      `SELECT service_start_date, activities, client_name, client_document, updated_at::text
+       FROM ticket_completion_term_drafts
+       WHERE ticket_id = $1`,
+      [ticketId.data],
+    )
+    const row = result.rows[0]
+    res.json({
+      draft: row
+        ? {
+            serviceStartDate: row.service_start_date,
+            activities: row.activities,
+            clientName: row.client_name,
+            clientDocument: row.client_document,
+            updatedAt: row.updated_at,
+          }
+        : null,
+    })
+  } catch (error) {
+    next(error)
+  }
+})
+
+router.put('/:id/completion-terms/draft', async (req, res, next) => {
+  const ticketId = ticketIdSchema.safeParse(req.params.id)
+  const parsed = z.object({
+    serviceStartDate: z.string().max(20).default(''),
+    activities: z.string().max(5000).default(''),
+    clientName: z.string().max(160).default(''),
+    clientDocument: z.string().max(32).default(''),
+  }).safeParse(req.body)
+  if (!ticketId.success || !parsed.success) {
+    res.status(400).json({ error: 'Dados inválidos para o rascunho do termo.' })
+    return
+  }
+  try {
+    const { serviceStartDate, activities, clientName, clientDocument } = parsed.data
+    const result = await pool.query<{ updated_at: string }>(
+      `INSERT INTO ticket_completion_term_drafts
+         (ticket_id, service_start_date, activities, client_name, client_document, updated_by, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, now())
+       ON CONFLICT (ticket_id)
+       DO UPDATE SET
+         service_start_date = EXCLUDED.service_start_date,
+         activities = EXCLUDED.activities,
+         client_name = EXCLUDED.client_name,
+         client_document = EXCLUDED.client_document,
+         updated_by = EXCLUDED.updated_by,
+         updated_at = now()
+       RETURNING updated_at::text`,
+      [ticketId.data, serviceStartDate, activities, clientName, clientDocument, req.session.user!.id],
+    )
+    res.json({ updatedAt: result.rows[0].updated_at })
+  } catch (error) {
+    next(error)
+  }
+})
+
 router.post('/:id/completion-terms', async (req, res, next) => {
   const ticketId = ticketIdSchema.safeParse(req.params.id)
   const parsed = z.object({
     contentBase64: z.string().min(8).max(7_000_000),
+    signedDateBr: z.string().regex(/^\d{2}\/\d{2}\/\d{4}$/).optional(),
   }).safeParse(req.body)
   if (!ticketId.success || !parsed.success) {
     res.status(400).json({ error: 'Termo inválido ou maior que o limite permitido.' })
@@ -1649,6 +1722,9 @@ router.post('/:id/completion-terms', async (req, res, next) => {
   }
 
   const client = await pool.connect()
+  let savedId = ''
+  let fileName = ''
+  let rawProtocol = ''
   try {
     await client.query('BEGIN')
     const ticket = await client.query<{ protocol: string }>(
@@ -1660,9 +1736,10 @@ router.post('/:id/completion-terms', async (req, res, next) => {
       res.status(404).json({ error: 'Chamado ativo não encontrado.' })
       return
     }
-    const protocol = ticket.rows[0].protocol.replace(/[^\p{L}\p{N}._-]/gu, '_').slice(0, 100)
+    rawProtocol = ticket.rows[0].protocol
+    const protocol = rawProtocol.replace(/[^\p{L}\p{N}._-]/gu, '_').slice(0, 100)
     const timestamp = new Date().toISOString().replace(/[:.]/g, '-')
-    const fileName = `termo-finalizacao-${protocol}-${timestamp}.pdf`
+    fileName = `termo-finalizacao-${protocol}-${timestamp}.pdf`
     const inserted = await client.query<{ id: string }>(
       `INSERT INTO ticket_attachments
          (ticket_id, uploaded_by, file_name, content_type, file_size, content)
@@ -1670,20 +1747,50 @@ router.post('/:id/completion-terms', async (req, res, next) => {
        RETURNING id`,
       [ticketId.data, req.session.user!.id, fileName, content.length, content],
     )
+    savedId = inserted.rows[0].id
     await recordTicketActivity(client, ticketId.data, req.session.user!.id, 'completion_term_added', `Salvou o termo de finalização "${fileName}".`, {
-      attachmentId: inserted.rows[0].id,
+      attachmentId: savedId,
       fileName,
       fileSize: content.length,
     })
+    await client.query('DELETE FROM ticket_completion_term_drafts WHERE ticket_id = $1', [ticketId.data])
     await client.query('COMMIT')
     void broadcastSyncEvent({ scope: 'tickets', action: 'completion-term', entityId: ticketId.data })
-    res.status(201).json({ id: inserted.rows[0].id, fileName })
   } catch (error) {
     await client.query('ROLLBACK')
     next(error)
+    return
   } finally {
     client.release()
   }
+
+  // Enviar automaticamente ao Construtor de Vendas (CVCRM) respeitando visibilidade configurada no admin
+  const signedDateBr = parsed.data.signedDateBr ?? new Intl.DateTimeFormat('pt-BR', {
+    timeZone: APP_TIMEZONE,
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+  }).format(new Date())
+
+  let cvcrmStatus: 'sent' | 'error' = 'sent'
+  let cvcrmError: string | null = null
+  try {
+    const syncSettings = await getCvcrmVisitSyncSettings()
+    const isPublic = syncSettings.completionTermVisibility === 'public'
+    await sendCvcrmVisitDocumentComment({
+      ticketId: ticketId.data,
+      protocol: rawProtocol,
+      message: `Segue o termo de finalização assinado em ${signedDateBr}.`,
+      isPublic,
+      fileName,
+      fileBuffer: content,
+    })
+  } catch (err) {
+    cvcrmStatus = 'error'
+    cvcrmError = err instanceof Error ? err.message : 'Falha ao enviar o termo de finalização ao CVCRM.'
+  }
+
+  res.status(201).json({ id: savedId, fileName, cvcrmStatus, cvcrmError })
 })
 
 router.delete('/:id/completion-terms/:attachmentId', async (req, res, next) => {

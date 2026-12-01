@@ -24,6 +24,8 @@ import syncRoutes from './routes/sync.js'
 import settingsRoutes from './routes/settings.js'
 import calendarRoutes from './routes/calendar.js'
 import stockUnitsRoutes from './routes/stock-units.js'
+import maintenanceRoutes from './routes/maintenances.js'
+import { runMaintenanceAlerts } from './services/maintenance-alerts.js'
 import { cvcrmAutoSyncIsEnabled, cvcrmIsConfigured, syncCvcrmTickets } from './services/cvcrm.js'
 import {
   getCvcrmProgrammingSyncSettings,
@@ -254,6 +256,7 @@ app.use('/api/sync', syncRoutes)
 app.use('/api/settings', settingsRoutes)
 app.use('/api/calendar', calendarRoutes)
 app.use('/api/stock-units', stockUnitsRoutes)
+app.use('/api/maintenances', maintenanceRoutes)
 
 app.use('/api', (_req, res) => {
   res.status(404).json({ error: 'Endpoint da API não encontrado.' })
@@ -650,6 +653,23 @@ if (cvcrmIsConfigured()) {
     } catch (err: unknown) {
       lastCvcrmProgrammingSyncSlot = ''
       console.error('[CVCRM Programação] Erro na sincronização automática de comentários:', err instanceof Error ? err.message : err)
+    }
+
+    // Alerta diário automático de manutenções preventivas próximas do vencimento (08:00)
+    if (hour === 8 && minute >= 0 && minute < 5) {
+      try {
+        const prevMaintAlert = await pool.query<{ val: string }>(
+          `SELECT setting_value->>'lastRunDate' AS val FROM application_settings WHERE setting_key = 'maintenance_alert_settings'`,
+        )
+        if (prevMaintAlert.rows[0]?.val !== todayKey) {
+          const alertRes = await runMaintenanceAlerts('auto', null)
+          if (alertRes.sent) {
+            console.log(`[Manutenções] ${alertRes.message}`)
+          }
+        }
+      } catch (err: unknown) {
+        console.error('[Manutenções] Erro no disparo automático de alertas por e-mail:', err instanceof Error ? err.message : err)
+      }
     }
 
     // Sincronização semanal automática das unidades em estoque: toda segunda-feira às 07:00

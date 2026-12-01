@@ -15,6 +15,7 @@ export type PersonalDataField =
   | 'uniform-delivery-signature'
   | 'inventory-delivery-signature'
   | 'user-signature'
+  | 'maintenance-smtp'
 
 export function isPersonalDataEncryptionConfigured() {
   return Boolean(env.PII_ENCRYPTION_KEY)

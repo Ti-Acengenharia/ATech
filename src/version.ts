@@ -9,9 +9,44 @@ export interface VersionRelease {
   }[]
 }
 
-export const APP_CURRENT_VERSION = 'v2.5.1'
+export const APP_CURRENT_VERSION = 'v2.5.2'
 
 export const APP_VERSION_HISTORY: VersionRelease[] = [
+  {
+    version: 'v2.5.2',
+    date: '01/12/2026',
+    title: 'Termo de Finalização (AT003), Módulo de Manutenções, Perfis por Área, Melhorias na Programação e Revitalização Jurídica',
+    tagline: 'Novo modelo oficial e fluxo completo do Termo de Finalização da Revisão (AT003) com rascunho automático e envio ao CVCRM, módulo de Manutenções Periódicas e Corretivas com alertas por e-mail, perfis de acesso por área (Assistência Técnica e Pós-Obra), melhorias na Programação e revitalização de Processos Jurídicos.',
+    changes: [
+      {
+        category: 'Funcionalidade',
+        items: [
+          'Novo Termo de Finalização da Revisão (AT003, Revisão 03, Data 01/12/2026): geração de PDF no padrão oficial com texto justificado, tabela dinâmica de "ATIVIDADES REALIZADAS" proporcional à quantidade de texto preenchido, rascunho com salvamento automático por chamado e opção de baixar sem assinaturas (sem obrigar nome e documento do cliente).',
+          'Tela de conferência e assinatura do Termo de Finalização onde o cliente lê integralmente a declaração e as atividades realizadas antes de assinar digitalmente, com envio automático ao Construtor de Vendas (CVCRM) na mensagem "Segue o termo de finalização assinado em DATA_ASSINATURA." e controle administrativo de visibilidade (Privado ou Público).',
+          'Módulo completo de Manutenções (Periódicas e Corretivas): cadastro de planos periódicos (dias, meses ou anos, com recálculo automático da próxima data prevista ao editar a periodicidade) e registros corretivos pontuais (sem periodicidade), histórico de execuções com múltiplas evidências (fotos por câmera/galeria e PDFs) e alertas automáticos por e-mail configuráveis no painel Admin (antecedência em dias, destinatários e SMTP criptografado).',
+          'Perfis de Acesso por Área (Assistência Técnica e Pós-Obra): atribuição de um ou ambos os perfis por usuário, direcionando automaticamente a tela inicial, colaboradores e programação, além da personalização independente do indicador de chamados ativos para cada perfil.',
+          'Programação multi-chamados na mesma unidade: criação, edição, cancelamento, reagendamento e reativação liberados sem falso conflito quando os chamados pertencem à mesma unidade no mesmo horário.',
+          'Conclusão sincronizada de equipe na Programação: ao marcar como realizada a atividade de um colaborador, os demais colegas escalados no mesmo chamado, data e horário também são marcados como concluídos automaticamente.',
+          'Protocolo clicável e exibição da Equipe diretamente na tela de Programação (Visão Diária, Visão Semanal e Busca Global), abrindo o chamado em nova guia e listando os colegas no formato Nome (Função).',
+          'Evolução de Processos Jurídicos: arquivamento/desarquivamento de processos (com exclusão definitiva restrita a administradores), edição de cores e reordenação de etapas (desktop e mobile) e Dashboard Jurídico com drill-down e exportação em PDF.',
+        ],
+      },
+      {
+        category: 'Design & UX',
+        items: [
+          'Proteção contra saída acidental na tela de assinatura com o cliente (Termo de Finalização e Termo de Visita Técnica): voltar, fechar ou pressionar Esc agora exige confirmação explícita antes de deixar a tela de assinatura.',
+          'Substituição do seletor suspenso de permissões de usuário por um Modal de Permissões dedicado e responsivo na tela de Acessos, eliminando cortes visuais na listagem.',
+          'Revitalização completa da página de detalhes de Processos Jurídicos (incluindo cartões de Links Externos e Tags Jurídicas) e correção de sobreposição no modal "Organizar fases do fluxo".',
+        ],
+      },
+      {
+        category: 'Infraestrutura & VPS',
+        items: [
+          'Migrações 069 a 074 aplicadas: centro de custo e programação multi-chamados (069), arquivamento de processos jurídicos (070), perfis de acesso por área (071), módulo de manutenções preventivas e alertas SMTP (072), suporte a manutenções corretivas pontuais (073) e rascunhos automáticos do Termo de Finalização (074).',
+        ],
+      },
+    ],
+  },
   {
     version: 'v2.5.1',
     date: '26/11/2026',

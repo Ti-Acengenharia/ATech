@@ -1,12 +1,44 @@
-import { useEffect, useRef, useState, type PointerEvent, type FormEvent } from 'react'
-import { ArrowLeft, CheckCircle2, Download, ExternalLink, FileCheck, FileSignature, KeyRound, PenLine, RotateCcw, X } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState, type PointerEvent, type FormEvent } from 'react'
+import {
+  AlertTriangle,
+  ArrowLeft,
+  CheckCircle2,
+  CloudCheck,
+  Download,
+  ExternalLink,
+  FileCheck,
+  FileSignature,
+  Loader2,
+  PenLine,
+  RotateCcw,
+  X,
+} from 'lucide-react'
 import { apiRequest } from '../api/client'
 import type { TicketSummary } from './types'
 import { createCompletionTermPdf } from './completion-term-pdf'
 
+export interface CompletionTermSaveResult {
+  cvcrmStatus?: 'sent' | 'error'
+  cvcrmError?: string | null
+}
+
 function localDate() {
   const date = new Date()
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
+}
+
+function formatDateBr(value: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(value.trim())
+  if (!match) return value || '—'
+  return `${match[3]}/${match[2]}/${match[1]}`
+}
+
+function getTodayBr(): string {
+  return new Intl.DateTimeFormat('pt-BR', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+  }).format(new Date())
 }
 
 function SignaturePad({ label, onChange }: { label: string; onChange: (signature: string) => void }) {
@@ -69,7 +101,12 @@ function SignaturePad({ label, onChange }: { label: string; onChange: (signature
 
   return (
     <div className="completion-signature-pad">
-      <div className="completion-signature-heading"><strong>{label}</strong><button type="button" className="text-action-btn" onClick={clear}><RotateCcw size={13} /> Limpar</button></div>
+      <div className="completion-signature-heading">
+        <strong>{label}</strong>
+        <button type="button" className="text-action-btn" onClick={clear}>
+          <RotateCcw size={13} /> Limpar
+        </button>
+      </div>
       <canvas
         ref={canvasRef}
         width={720}
@@ -80,7 +117,7 @@ function SignaturePad({ label, onChange }: { label: string; onChange: (signature
         onPointerUp={stopDrawing}
         onPointerCancel={stopDrawing}
       />
-      <small>{hasInk ? 'Assinatura desenhada' : 'Assine com o mouse ou toque nesta área'}</small>
+      <small>{hasInk ? 'Assinatura desenhada' : 'Assine com o dedo ou mouse nesta área'}</small>
     </div>
   )
 }
@@ -94,76 +131,157 @@ export default function CompletionTermModal({
   ticket: TicketSummary
   currentUserName: string
   onClose: () => void
-  onSaveSignedPdf: (bytes: Uint8Array, fileName: string) => Promise<void>
+  onSaveSignedPdf: (bytes: Uint8Array, fileName: string, signedDateBr: string) => Promise<CompletionTermSaveResult | void>
 }) {
-  const [stage, setStage] = useState<'details' | 'pin' | 'preview' | 'sign' | 'completed'>('details')
+  const [stage, setStage] = useState<'details' | 'sign' | 'completed'>('details')
   const [serviceStartDate, setServiceStartDate] = useState(localDate)
   const [activities, setActivities] = useState('')
   const [clientName, setClientName] = useState('')
   const [clientDocument, setClientDocument] = useState('')
-  const [profile, setProfile] = useState<{ hasPin: boolean; hasSignature: boolean } | null>(null)
-  const [pin, setPin] = useState('')
+  const [draftState, setDraftState] = useState<'loading' | 'idle' | 'saving' | 'saved' | 'error'>('loading')
+  const [lastSavedTime, setLastSavedTime] = useState<string | null>(null)
   const [profileSignature, setProfileSignature] = useState<string | null>(null)
-  const [profileLoaded, setProfileLoaded] = useState(false)
+  const [missingProfileSig, setMissingProfileSig] = useState(false)
   const [clientSignature, setClientSignature] = useState('')
   const [signedPdfUrl, setSignedPdfUrl] = useState<string | null>(null)
-  const [_signedFileName, setSignedFileName] = useState<string>('')
+  const [cvcrmResult, setCvcrmResult] = useState<CompletionTermSaveResult | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
+  const isInitialLoadRef = useRef(true)
+  const autoSaveTimerRef = useRef<number | null>(null)
+
+  // Confirmação obrigatória ao tentar voltar/sair na tela de assinatura do cliente
+  const [pendingLeaveAction, setPendingLeaveAction] = useState<'back' | 'close' | null>(null)
+
+  // Carrega rascunho salvo automaticamente (se existir)
   useEffect(() => {
-    let cancelled = false
-    apiRequest<{ hasPin: boolean; hasSignature: boolean }>('/api/profile')
-      .then((profile) => {
-        if (!cancelled) setProfile(profile)
+    let active = true
+    isInitialLoadRef.current = true
+    setDraftState('loading')
+    apiRequest<{
+      draft: {
+        serviceStartDate: string
+        activities: string
+        clientName: string
+        clientDocument: string
+        updatedAt: string
+      } | null
+    }>(`/api/tickets/${encodeURIComponent(ticket.id)}/completion-terms/draft`)
+      .then((res) => {
+        if (!active) return
+        if (res.draft) {
+          setServiceStartDate(res.draft.serviceStartDate || localDate())
+          setActivities(res.draft.activities || '')
+          setClientName(res.draft.clientName || '')
+          setClientDocument(res.draft.clientDocument || '')
+          setLastSavedTime(
+            new Date(res.draft.updatedAt).toLocaleTimeString('pt-BR', {
+              hour: '2-digit',
+              minute: '2-digit',
+              second: '2-digit',
+            }),
+          )
+          setDraftState('saved')
+        } else {
+          setDraftState('idle')
+        }
       })
-      .catch((requestError: unknown) => {
-        if (!cancelled) setError(requestError instanceof Error ? requestError.message : 'Não foi possível carregar a assinatura do perfil.')
+      .catch(() => {
+        if (active) setDraftState('idle')
       })
-      .finally(() => { if (!cancelled) setProfileLoaded(true) })
-    return () => { cancelled = true }
-  }, [])
+      .finally(() => {
+        if (active) {
+          window.setTimeout(() => {
+            isInitialLoadRef.current = false
+          }, 80)
+        }
+      })
+    return () => {
+      active = false
+      if (autoSaveTimerRef.current) window.clearTimeout(autoSaveTimerRef.current)
+    }
+  }, [ticket.id])
+
+  const persistDraft = useCallback(
+    async (payload: {
+      serviceStartDate: string
+      activities: string
+      clientName: string
+      clientDocument: string
+    }) => {
+      try {
+        setDraftState('saving')
+        const res = await apiRequest<{ updatedAt: string }>(
+          `/api/tickets/${encodeURIComponent(ticket.id)}/completion-terms/draft`,
+          {
+            method: 'PUT',
+            body: JSON.stringify(payload),
+          },
+        )
+        setLastSavedTime(
+          new Date(res.updatedAt).toLocaleTimeString('pt-BR', {
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+          }),
+        )
+        setDraftState('saved')
+      } catch {
+        setDraftState('error')
+      }
+    },
+    [ticket.id],
+  )
+
+  // Salvamento automático com debounce sempre que o usuário alterar qualquer campo
+  useEffect(() => {
+    if (isInitialLoadRef.current || stage === 'completed') return
+    if (autoSaveTimerRef.current) window.clearTimeout(autoSaveTimerRef.current)
+    setDraftState('saving')
+    autoSaveTimerRef.current = window.setTimeout(() => {
+      void persistDraft({ serviceStartDate, activities, clientName, clientDocument })
+    }, 600)
+    return () => {
+      if (autoSaveTimerRef.current) window.clearTimeout(autoSaveTimerRef.current)
+    }
+  }, [serviceStartDate, activities, clientName, clientDocument, stage, persistDraft])
 
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
       if (event.key === 'Escape' && !busy) {
-        onClose()
+        if (stage === 'sign') {
+          setPendingLeaveAction('back')
+        } else {
+          onClose()
+        }
       }
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [busy, onClose])
+  }, [busy, onClose, stage])
 
-  function saveSignature(event: FormEvent<HTMLFormElement>) {
+  async function proceedToSignature(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!profileLoaded || !profile) {
-      setError('Aguarde o carregamento das configurações da assinatura.')
+    if (!serviceStartDate || !activities.trim() || !clientName.trim() || !clientDocument.trim()) {
+      setError('Preencha a data de início, as atividades realizadas, o nome e o documento de quem está assinando.')
       return
     }
-    if (!profile.hasPin || !profile.hasSignature) {
-      setError('Cadastre um PIN e uma assinatura no seu perfil antes de gerar um documento assinado.')
-      return
-    }
-    setError('')
-    setStage('pin')
-  }
-
-  async function unlockForSigning(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
     setBusy(true)
     setError('')
     try {
-      const result = await apiRequest<{ signatureBase64: string | null }>('/api/profile/signature/unlock', {
-        method: 'POST',
-        body: JSON.stringify({ pin }),
-      })
-      if (!result.signatureBase64) {
-        throw new Error('Não há assinatura salva. Cadastre uma assinatura no seu perfil.')
+      const sigRes = await apiRequest<{ hasSignature: boolean; signatureBase64: string | null }>('/api/tickets/visits/my-signature')
+      if (!sigRes.hasSignature || !sigRes.signatureBase64) {
+        setMissingProfileSig(true)
+        setError('Cadastre sua assinatura digital no seu perfil (clicando no seu nome no menu lateral) antes de coletar a assinatura do cliente.')
+        return
       }
-      setProfileSignature(result.signatureBase64)
-      setStage('preview')
+      setMissingProfileSig(false)
+      setProfileSignature(sigRes.signatureBase64)
+      setClientSignature('')
+      setStage('sign')
     } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : 'Não foi possível validar o PIN.')
+      setError(requestError instanceof Error ? requestError.message : 'Não foi possível verificar sua assinatura digital.')
     } finally {
       setBusy(false)
     }
@@ -173,33 +291,38 @@ export default function CompletionTermModal({
     setBusy(true)
     setError('')
     try {
+      const signedDateBr = getTodayBr()
       const bytes = await createCompletionTermPdf(ticket, {
-        serviceStartDate,
-        activities: activities.trim(),
-        clientName: clientName.trim(),
-        clientDocument: clientDocument.trim(),
+        serviceStartDate: signed ? serviceStartDate : (serviceStartDate || ''),
+        activities: signed ? activities.trim() : activities.trim(),
+        isBlankTemplate: !signed,
+        signedDateBr,
+        clientName: signed ? clientName.trim() : clientName.trim(),
+        clientDocument: signed ? clientDocument.trim() : clientDocument.trim(),
         ...(signed ? {
-          engineeringSignature: `data:image/png;base64,${profileSignature}`,
+          engineeringSignature: profileSignature ? `data:image/png;base64,${profileSignature}` : undefined,
           clientSignature,
         } : {}),
       })
       const output = new Uint8Array(bytes.length)
       output.set(bytes)
       const blob = new Blob([output.buffer], { type: 'application/pdf' })
-      const fileName = `termo-finalizacao-${ticket.protocol}${signed ? '-assinado' : ''}.pdf`
-      if (signed) await onSaveSignedPdf(output, fileName)
+      const fileName = `termo-finalizacao-${ticket.protocol}${signed ? '-assinado' : '-em-branco'}.pdf`
+      if (signed) {
+        const result = await onSaveSignedPdf(output, fileName, signedDateBr)
+        setCvcrmResult(result ?? { cvcrmStatus: 'sent' })
+      }
       const url = URL.createObjectURL(blob)
-      const anchor = document.createElement('a')
-      anchor.href = url
-      anchor.download = fileName
-      document.body.append(anchor)
-      anchor.click()
-      anchor.remove()
       if (signed) {
         setSignedPdfUrl(url)
-        setSignedFileName(fileName)
         setStage('completed')
       } else {
+        const anchor = document.createElement('a')
+        anchor.href = url
+        anchor.download = fileName
+        document.body.append(anchor)
+        anchor.click()
+        anchor.remove()
         window.setTimeout(() => URL.revokeObjectURL(url), 60_000)
         onClose()
       }
@@ -210,154 +333,283 @@ export default function CompletionTermModal({
     }
   }
 
+  function requestClose() {
+    if (busy) return
+    if (stage === 'sign') {
+      setPendingLeaveAction('close')
+    } else {
+      onClose()
+    }
+  }
+
+  function confirmLeaveSignature() {
+    const action = pendingLeaveAction
+    setPendingLeaveAction(null)
+    if (action === 'back') {
+      setStage('details')
+    } else if (action === 'close') {
+      onClose()
+    }
+  }
+
+  const blockUnit = [ticket.block, ticket.unit].filter(Boolean).join(' / ') || 'Não informado'
   const signaturesReady = Boolean(profileSignature && clientSignature)
 
   return (
-    <div className="completion-term-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
+    <div
+      className="completion-term-backdrop"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) requestClose()
+      }}
+    >
       <section className="completion-term-modal" role="dialog" aria-modal="true" aria-labelledby="completion-term-heading">
         <header className="completion-term-header">
           <div>
-            <span className="eyebrow">PROTOCOLO #{ticket.protocol}</span>
+            <span className="eyebrow">PROTOCOLO #{ticket.protocol} · AT003</span>
             <h2 id="completion-term-heading">
               {stage === 'details'
-                ? 'Termo de finalização'
-                : stage === 'pin'
-                  ? 'Identificação do Técnico'
-                  : stage === 'preview'
-                    ? 'Prévia do Termo de Finalização'
-                    : stage === 'sign'
-                      ? 'Assinatura do Cliente'
-                      : 'Termo Finalizado com Sucesso'}
+                ? 'Termo de Finalização da Revisão'
+                : stage === 'sign'
+                  ? 'Conferência e Assinatura do Cliente'
+                  : 'Termo Finalizado com Sucesso'}
             </h2>
-            <p>{ticket.enterprise || 'Sem empreendimento'}{ticket.block ? ` · Bloco ${ticket.block}` : ''}{ticket.unit ? ` · Unidade ${ticket.unit}` : ''}</p>
+            <p>
+              {ticket.enterprise || 'Sem empreendimento'}
+              {ticket.block ? ` · Bloco ${ticket.block}` : ''}
+              {ticket.unit ? ` · Unidade ${ticket.unit}` : ''}
+            </p>
           </div>
-          <button type="button" className="close-modal-btn" onClick={onClose} aria-label="Fechar"><X size={19} /></button>
+          <button type="button" className="close-modal-btn" onClick={requestClose} aria-label="Fechar">
+            <X size={19} />
+          </button>
         </header>
 
         {stage === 'details' ? (
-          <form className="completion-term-form" onSubmit={saveSignature}>
-            <div className="completion-term-auto-fields"><span><small>Empreendimento</small><strong>{ticket.enterprise || 'Não informado'}</strong></span><span><small>Bloco</small><strong>{ticket.block || 'Não informado'}</strong></span><span><small>Unidade</small><strong>{ticket.unit || 'Não informado'}</strong></span><span><small>Protocolo</small><strong>{ticket.protocol}</strong></span></div>
-            <label className="ticket-form-field"><span>Data do início do serviço</span><input type="date" value={serviceStartDate} onChange={(event) => setServiceStartDate(event.target.value)} required /></label>
-            <label className="ticket-form-field"><span>Atividades realizadas</span><textarea value={activities} onChange={(event) => setActivities(event.target.value)} maxLength={2500} rows={6} placeholder="Descreva os serviços executados" required /></label>
-            <div className="completion-term-client-fields">
-              <label className="ticket-form-field"><span>Nome do cliente</span><input value={clientName} onChange={(event) => setClientName(event.target.value)} maxLength={160} placeholder="Nome completo" required /></label>
-              <label className="ticket-form-field"><span>RG/CPF do cliente</span><input value={clientDocument} onChange={(event) => setClientDocument(event.target.value)} maxLength={32} placeholder="Documento" required /></label>
+          <form className="completion-term-form" onSubmit={(e) => void proceedToSignature(e)} noValidate>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+              <span style={{ fontSize: '0.78rem', color: '#64748b' }}>
+                Preencha antecipadamente se desejar — o rascunho é salvo automaticamente.
+              </span>
+              <span
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '5px',
+                  fontSize: '0.75rem',
+                  fontWeight: 600,
+                  color: draftState === 'error' ? '#b91c1c' : draftState === 'saved' ? '#15803d' : '#475569',
+                }}
+              >
+                {draftState === 'loading' || draftState === 'saving' ? (
+                  <>
+                    <Loader2 size={13} className="spin" />
+                    {draftState === 'loading' ? 'Carregando rascunho...' : 'Salvando rascunho...'}
+                  </>
+                ) : draftState === 'saved' ? (
+                  <>
+                    <CloudCheck size={14} />
+                    Rascunho salvo{lastSavedTime ? ` às ${lastSavedTime}` : ''}
+                  </>
+                ) : draftState === 'error' ? (
+                  'Erro ao salvar rascunho'
+                ) : null}
+              </span>
             </div>
-            {profileLoaded && (!profile?.hasPin || !profile?.hasSignature) && <p className="completion-profile-hint">Para assinar digitalmente, feche este formulário e cadastre uma assinatura protegida por PIN clicando no seu nome no menu lateral. Ela aparecerá no documento como AC Engenharia.</p>}
+
+            <div className="completion-term-auto-fields">
+              <span><small>Empreendimento</small><strong>{ticket.enterprise || 'Não informado'}</strong></span>
+              <span><small>Bloco</small><strong>{ticket.block || 'Não informado'}</strong></span>
+              <span><small>Unidade</small><strong>{ticket.unit || 'Não informada'}</strong></span>
+              <span><small>Protocolo</small><strong>{ticket.protocol}</strong></span>
+            </div>
+
+            <div className="completion-term-client-fields">
+              <label className="ticket-form-field">
+                <span>Nome de quem está assinando <small style={{ fontWeight: 400, color: '#64748b' }}>(opcional para impressão)</small></span>
+                <input
+                  value={clientName}
+                  onChange={(event) => setClientName(event.target.value)}
+                  maxLength={160}
+                  placeholder="Nome completo do cliente / responsável"
+                />
+              </label>
+              <label className="ticket-form-field">
+                <span>CPF / Documento <small style={{ fontWeight: 400, color: '#64748b' }}>(opcional para impressão)</small></span>
+                <input
+                  value={clientDocument}
+                  onChange={(event) => setClientDocument(event.target.value)}
+                  maxLength={32}
+                  placeholder="Ex.: 000.000.000-00"
+                />
+              </label>
+            </div>
+
+            <label className="ticket-form-field">
+              <span>Data de início da revisão</span>
+              <input
+                type="date"
+                value={serviceStartDate}
+                onChange={(event) => setServiceStartDate(event.target.value)}
+              />
+            </label>
+
+            <label className="ticket-form-field">
+              <span>Atividades realizadas</span>
+              <textarea
+                value={activities}
+                onChange={(event) => setActivities(event.target.value)}
+                maxLength={5000}
+                rows={6}
+                placeholder="Descreva detalhadamente as atividades finalizadas (o cliente lerá este texto na tela antes de assinar)..."
+              />
+            </label>
+
+            {missingProfileSig && (
+              <p className="completion-profile-hint">
+                Para assinar digitalmente, cadastre sua assinatura no seu perfil clicando no seu nome no menu lateral. Ela aparecerá automaticamente no campo AC Engenharia.
+              </p>
+            )}
             {error && <p className="form-error" role="alert">{error}</p>}
+
             <footer className="completion-term-actions">
-              <button type="button" className="secondary-button" onClick={onClose}>Cancelar</button>
-              <button type="button" className="secondary-button" disabled={busy || !serviceStartDate || !activities.trim() || !clientName.trim() || !clientDocument.trim()} onClick={() => void createPdf(false)}><Download size={15} /> {busy ? 'Gerando...' : 'Baixar Termo em branco'}</button>
-              <button type="submit" className="primary-button" disabled={busy || !serviceStartDate || !activities.trim() || !clientName.trim() || !clientDocument.trim() || !profileLoaded}><FileSignature size={15} /> Prosseguir para Assinatura</button>
+              <button type="button" className="secondary-button" onClick={onClose} disabled={busy}>
+                Fechar (manter rascunho)
+              </button>
+              <button
+                type="button"
+                className="secondary-button"
+                disabled={busy}
+                onClick={() => void createPdf(false)}
+              >
+                <Download size={15} /> {busy ? 'Gerando...' : 'Baixar sem assinaturas'}
+              </button>
+              <button
+                type="submit"
+                className="primary-button"
+                disabled={busy || !serviceStartDate || !activities.trim() || !clientName.trim() || !clientDocument.trim()}
+                title={
+                  !clientName.trim() || !clientDocument.trim() || !activities.trim()
+                    ? 'Preencha nome, documento e atividades realizadas para coletar a assinatura digital'
+                    : undefined
+                }
+              >
+                <FileSignature size={15} /> {busy ? 'Preparando...' : 'Prosseguir para Assinatura'}
+              </button>
             </footer>
           </form>
-        ) : stage === 'pin' ? (
-          <form className="completion-term-form" onSubmit={(event) => void unlockForSigning(event)}>
-            <button type="button" className="completion-back-button" onClick={() => { setStage('details'); setPin('') }}><ArrowLeft size={14} /> Voltar aos dados do termo</button>
-            <p className="completion-sign-intro"><PenLine size={15} /> Confirme seu PIN para usar a assinatura protegida de {currentUserName} no campo AC Engenharia.</p>
-            <label className="ticket-form-field"><span>PIN da assinatura</span><input type="password" inputMode="numeric" autoComplete="current-password" pattern="[0-9]{6,12}" maxLength={12} value={pin} onChange={(event) => setPin(event.target.value)} required autoFocus /></label>
-            {error && <p className="form-error" role="alert">{error}</p>}
-            <footer className="completion-term-actions">
-              <button type="button" className="secondary-button" onClick={onClose}>Cancelar</button>
-              <button type="submit" className="primary-button" disabled={busy || !/^\d{6,12}$/.test(pin)}><KeyRound size={14} /> {busy ? 'Verificando PIN...' : 'Validar PIN e Ver Prévia'}</button>
-            </footer>
-          </form>
-        ) : stage === 'preview' ? (
-          <div className="completion-term-form">
-            <button type="button" className="completion-back-button" onClick={() => setStage('details')}><ArrowLeft size={14} /> Corrigir dados</button>
-            
+        ) : stage === 'sign' ? (
+          <form
+            className="completion-term-form"
+            onSubmit={(event) => {
+              event.preventDefault()
+              void createPdf(true)
+            }}
+          >
+            <button
+              type="button"
+              className="completion-back-button"
+              disabled={busy}
+              onClick={() => setPendingLeaveAction('back')}
+            >
+              <ArrowLeft size={14} /> Voltar aos dados do termo
+            </button>
+
             <div className="completion-preview-banner">
               <FileCheck size={16} />
-              <span>Solicite ao cliente que leia os dados do termo abaixo antes de assinar.</span>
+              <span>Solicite ao cliente que leia atentamente o termo e as atividades finalizadas abaixo antes de assinar.</span>
             </div>
 
             <div className="completion-term-preview-sheet">
               <div className="completion-preview-doc-header">
                 <div>
-                  <span className="eyebrow">AC ENGENHARIA LTDA</span>
-                  <h3>TERMO DE FINALIZAÇÃO E ACEITE DE SERVIÇOS</h3>
+                  <span className="eyebrow">ASSISTÊNCIA TÉCNICA · AT003 (REV. 03)</span>
+                  <h3>RELATÓRIO DE FINALIZAÇÃO DA REVISÃO</h3>
                 </div>
                 <span className="preview-protocol-badge">Protocolo #{ticket.protocol}</span>
               </div>
 
-              <div className="completion-preview-meta-grid">
-                <div className="completion-preview-meta-item">
-                  <small>Empreendimento</small>
-                  <strong>{ticket.enterprise || 'Sem empreendimento / Interno'}</strong>
-                </div>
-                <div className="completion-preview-meta-item">
-                  <small>Bloco / Unidade</small>
-                  <strong>{ticket.block || '-'} / {ticket.unit || '-'}</strong>
-                </div>
-                <div className="completion-preview-meta-item">
-                  <small>Data do Início do Serviço</small>
-                  <strong>{serviceStartDate ? new Date(serviceStartDate + 'T12:00:00').toLocaleDateString('pt-BR') : '-'}</strong>
-                </div>
-                <div className="completion-preview-meta-item">
-                  <small>Cliente / Solicitante</small>
-                  <strong>{clientName} · Doc: {clientDocument}</strong>
-                </div>
-              </div>
+              <p className="completion-preview-legal-note" style={{ marginTop: 0, textAlign: 'justify' }}>
+                Eu <strong>{clientName}</strong>, CPF n.º <strong>{clientDocument}</strong>, empreendimento{' '}
+                <strong>{ticket.enterprise || 'Não informado'}</strong>, bloco/unidade <strong>{blockUnit}</strong>,
+                venho por meio deste atestar a execução da revisão iniciada no dia{' '}
+                <strong>{formatDateBr(serviceStartDate)}</strong>, referente ao protocolo n.º{' '}
+                <strong>{ticket.protocol}</strong>, e declaro para os devidos fins que a revisão foi finalizada de
+                acordo com as atividades descritas abaixo e que são verdadeiras as informações prestadas no presente
+                documento, sob as penas do art. 299 do Código Penal.
+              </p>
+
+              <p className="completion-preview-legal-note" style={{ marginTop: '6px', textAlign: 'justify' }}>
+                A revisão foi executada de acordo com o regulamento interno do empreendimento, observando horários para
+                circulação de funcionários e barulho.
+              </p>
 
               <div className="completion-preview-activities-box">
-                <small>Serviços e Atividades Executadas</small>
-                <p>{activities}</p>
+                <small>ATIVIDADES REALIZADAS</small>
+                <p style={{ whiteSpace: 'pre-wrap', textAlign: 'justify' }}>{activities}</p>
               </div>
-
-              <p className="completion-preview-legal-note">
-                "Declaro para os devidos fins que os serviços de assistência técnica especificados acima foram devidamente executados, vistoriados e aceitos nesta data, encontrando-se em conformidade."
-              </p>
 
               <div className="completion-preview-signers">
                 <div className="completion-preview-signer-card is-verified">
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: '#15803d', fontWeight: 600, marginBottom: '4px' }}>
-                    <CheckCircle2 size={14} /> Técnico Responsável
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: '#15803d', fontWeight: 600, marginBottom: '2px' }}>
+                    <CheckCircle2 size={14} /> AC Engenharia
                   </div>
-                  <div>AC Engenharia · {currentUserName}</div>
-                  <small style={{ color: '#16a34a' }}>Assinatura eletrônica autenticada via PIN</small>
+                  <div>{currentUserName}</div>
+                  <small style={{ color: '#16a34a' }}>Assinatura digital pronta</small>
                 </div>
 
                 <div className="completion-preview-signer-card">
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: '#0369a1', fontWeight: 600, marginBottom: '4px' }}>
-                    <FileSignature size={14} /> Cliente
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: '#0369a1', fontWeight: 600, marginBottom: '2px' }}>
+                    <PenLine size={14} /> Cliente
                   </div>
-                  <div>{clientName} · {clientDocument}</div>
-                  <small style={{ color: '#64748b' }}>Aguardando coleta da assinatura</small>
+                  <div>{clientName}</div>
+                  <small style={{ color: '#64748b' }}>Doc: {clientDocument}</small>
                 </div>
               </div>
             </div>
 
-            {error && <p className="form-error" role="alert">{error}</p>}
-            <footer className="completion-term-actions">
-              <button type="button" className="secondary-button" onClick={() => setStage('details')}>
-                <ArrowLeft size={14} /> Corrigir dados
-              </button>
-              <button type="button" className="primary-button highlight" onClick={() => setStage('sign')}>
-                <FileSignature size={15} /> Assinar Documento
-              </button>
-            </footer>
-          </div>
-        ) : stage === 'sign' ? (
-          <form className="completion-term-form" onSubmit={(event) => { event.preventDefault(); void createPdf(true) }}>
-            <button type="button" className="completion-back-button" onClick={() => setStage('preview')}><ArrowLeft size={14} /> Voltar à prévia do documento</button>
-            <p className="completion-sign-intro"><PenLine size={15} /> Solicite ao cliente que desenhe sua assinatura no quadro abaixo para validar o termo.</p>
             <div className="completion-sign-grid completion-sign-grid-client">
               <section className="completion-signer">
-                <h3>Cliente · {clientName} · RG/CPF {clientDocument}</h3>
-                <SignaturePad label="Assinatura do cliente" onChange={setClientSignature} />
+                <h3>Assinatura do Cliente · {clientName}</h3>
+                <SignaturePad label="Desenhe sua assinatura abaixo" onChange={setClientSignature} />
               </section>
             </div>
+
             {error && <p className="form-error" role="alert">{error}</p>}
+
             <footer className="completion-term-actions">
-              <button type="button" className="secondary-button" onClick={() => setStage('preview')}>Voltar</button>
-              <button type="submit" className="primary-button" disabled={busy || !signaturesReady || !clientName.trim() || !clientDocument.trim()}><CheckCircle2 size={15} /> {busy ? 'Gerando documento...' : 'Confirmar e Finalizar Termo'}</button>
+              <button
+                type="button"
+                className="secondary-button"
+                disabled={busy}
+                onClick={() => setPendingLeaveAction('back')}
+              >
+                Voltar
+              </button>
+              <button
+                type="submit"
+                className="primary-button"
+                disabled={busy || !signaturesReady || !clientName.trim() || !clientDocument.trim()}
+              >
+                <CheckCircle2 size={15} /> {busy ? 'Gerando e enviando...' : 'Confirmar e Finalizar Termo'}
+              </button>
             </footer>
           </form>
         ) : (
           <div className="completion-term-form completion-completed-wrap">
             <CheckCircle2 size={48} color="#16a34a" />
             <h3>Termo de finalização assinado com sucesso!</h3>
-            <p>O documento assinado foi gerado, baixado no seu dispositivo e arquivado no histórico do chamado #{ticket.protocol}.</p>
+            <p>
+              O documento assinado foi gerado e arquivado no histórico do chamado #{ticket.protocol}.
+            </p>
+            {cvcrmResult?.cvcrmStatus === 'sent' ? (
+              <p style={{ color: '#15803d', fontWeight: 600, marginTop: '4px' }}>
+                Também enviado automaticamente ao Construtor de Vendas (CVCRM).
+              </p>
+            ) : cvcrmResult?.cvcrmStatus === 'error' ? (
+              <p className="form-error" role="alert" style={{ marginTop: '6px' }}>
+                O termo foi salvo no ATech, mas houve falha ao enviar ao CVCRM: {cvcrmResult.cvcrmError}
+              </p>
+            ) : null}
             <div style={{ display: 'flex', gap: '10px', marginTop: '14px', flexWrap: 'wrap', justifyContent: 'center' }}>
               {signedPdfUrl && (
                 <a href={signedPdfUrl} target="_blank" rel="noopener noreferrer" className="primary-button">
@@ -367,6 +619,37 @@ export default function CompletionTermModal({
               <button type="button" className="secondary-button" onClick={onClose}>
                 Concluir e Fechar
               </button>
+            </div>
+          </div>
+        )}
+
+        {/* Confirmação obrigatória ao tentar voltar/sair na tela de assinatura */}
+        {pendingLeaveAction && (
+          <div className="completion-confirm-overlay" role="alertdialog" aria-modal="true" aria-labelledby="completion-leave-title">
+            <div className="completion-confirm-dialog">
+              <div className="completion-confirm-icon">
+                <AlertTriangle size={22} />
+              </div>
+              <h3 id="completion-leave-title">Deseja realmente voltar para a tela anterior?</h3>
+              <p>
+                A assinatura do cliente ainda não foi concluída. Confirme apenas se você precisa editar os dados do termo ou sair desta tela.
+              </p>
+              <div className="completion-confirm-actions">
+                <button
+                  type="button"
+                  className="primary-button"
+                  onClick={() => setPendingLeaveAction(null)}
+                >
+                  Continuar na assinatura
+                </button>
+                <button
+                  type="button"
+                  className="secondary-button"
+                  onClick={confirmLeaveSignature}
+                >
+                  Sim, voltar
+                </button>
+              </div>
             </div>
           </div>
         )}

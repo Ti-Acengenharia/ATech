@@ -1023,6 +1023,43 @@ export default function ProgrammingPage({
   const visibleStaff = programmingType === 'foreman'
     ? staff
     : staff.filter((person) => !hiddenRoleKeys.has(person.role))
+  const dailyTicketTeamMap = useMemo(() => {
+    const map = new Map<string, Array<{ id: string; name: string; roleLabel: string }>>()
+    for (const person of staff) {
+      for (const app of person.appointments) {
+        if (app.cancelled) continue
+        const key = app.ticket_id ? String(app.ticket_id) : app.protocol ? `proto:${app.protocol}` : null
+        if (!key) continue
+        const list = map.get(key) || []
+        if (!list.some((m) => m.id === String(person.id))) {
+          list.push({ id: String(person.id), name: person.name, roleLabel: roleName(person.role, person.role_label) })
+          map.set(key, list)
+        }
+      }
+    }
+    return map
+  }, [staff])
+
+  const weeklyTicketTeamMap = useMemo(() => {
+    const map = new Map<string, Array<{ id: string; name: string; roleLabel: string }>>()
+    for (const apt of weekAppointments) {
+      if (apt.cancelled) continue
+      const ticketKey = apt.ticket_id ? String(apt.ticket_id) : apt.protocol ? `proto:${apt.protocol}` : null
+      if (!ticketKey) continue
+      const dayIso = programmingDateString(new Date(apt.starts_at))
+      const key = `${dayIso}|${ticketKey}`
+      const list = map.get(key) || []
+      if (!list.some((m) => m.id === String(apt.collaborator_id))) {
+        list.push({
+          id: String(apt.collaborator_id),
+          name: apt.collaborator_name,
+          roleLabel: roleName(apt.collaborator_role, apt.collaborator_role_label),
+        })
+        map.set(key, list)
+      }
+    }
+    return map
+  }, [weekAppointments])
   const visibleDayEvents = visibleStaff.reduce((total, collaborator) => total + collaborator.appointments.length, 0)
   const collaboratorSearchTerm = normalizeSearch(collaboratorSearch)
   const searchTokens = useMemo(
@@ -1156,9 +1193,22 @@ export default function ProgrammingPage({
                         {formatDatePt(aptDateIso)} · {displayTime(apt.starts_at)} às {displayTime(apt.ends_at)}
                       </span>
                       {apt.protocol && (
-                        <span className="programming-global-search-protocol">
-                          Protocolo #{apt.protocol}
-                        </span>
+                        apt.ticket_id ? (
+                          <a
+                            href={`/?page=tickets&ticketId=${apt.ticket_id}`}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="programming-global-search-protocol is-link"
+                            title="Abrir chamado em nova guia"
+                          >
+                            Protocolo #{apt.protocol}
+                            <ExternalLink size={10} />
+                          </a>
+                        ) : (
+                          <span className="programming-global-search-protocol">
+                            Protocolo #{apt.protocol}
+                          </span>
+                        )
                       )}
                       <span className="programming-global-search-collab">
                         <UsersRound size={12} />
@@ -1467,7 +1517,42 @@ export default function ProgrammingPage({
                               </p>
                             </div>
                           )}
-                          <strong>{displayTime(appointment.starts_at)}–{displayTime(appointment.ends_at)} · {appointment.cancelled ? '[CANCELADA] ' : ''}{appointment.protocol ? `Protocolo #${appointment.protocol}` : appointment.legal_process_number ? `Processo jurídico ${appointment.legal_process_number}` : 'Atividade avulsa'}</strong>
+                          <strong>
+                            {displayTime(appointment.starts_at)}–{displayTime(appointment.ends_at)} · {appointment.cancelled ? '[CANCELADA] ' : ''}
+                            {appointment.protocol ? (
+                              appointment.ticket_id ? (
+                                <a
+                                  href={`/?page=tickets&ticketId=${appointment.ticket_id}`}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="programming-protocol-link"
+                                  title="Abrir chamado em nova guia"
+                                >
+                                  Protocolo #{appointment.protocol}
+                                  <ExternalLink size={12} />
+                                </a>
+                              ) : (
+                                `Protocolo #${appointment.protocol}`
+                              )
+                            ) : appointment.legal_process_number ? (
+                              appointment.legal_process_id ? (
+                                <a
+                                  href={`/?page=legal-processes&processId=${appointment.legal_process_id}`}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="programming-protocol-link"
+                                  title="Abrir processo jurídico em nova guia"
+                                >
+                                  Processo jurídico {appointment.legal_process_number}
+                                  <ExternalLink size={12} />
+                                </a>
+                              ) : (
+                                `Processo jurídico ${appointment.legal_process_number}`
+                              )
+                            ) : (
+                              'Atividade avulsa'
+                            )}
+                          </strong>
                           <span>{appointment.protocol ? `${appointment.subject || 'Atendimento'} · ${appointment.enterprise}` : appointment.legal_process_number ? `${appointment.legal_process_claimant || 'Requerente não informado'} · ${appointment.enterprise || 'Sem condomínio associado'}` : 'Sem vínculo com chamado'}</span>
                           <span>{appointment.standalone_location || (appointment.common_area_location
                             ? `Área comum: ${appointment.common_area_location}`
@@ -1475,6 +1560,19 @@ export default function ProgrammingPage({
                               ? `Bloco ${appointment.block || '—'} · Unidade ${appointment.unit || '—'}`
                               : 'Local não especificado')}</span>
                           <small className="schedule-appointment-description">{appointment.activity_description}</small>
+                          {(() => {
+                            if (appointment.cancelled) return null
+                            const teamKey = appointment.ticket_id ? String(appointment.ticket_id) : appointment.protocol ? `proto:${appointment.protocol}` : null
+                            if (!teamKey) return null
+                            const teammates = (dailyTicketTeamMap.get(teamKey) || []).filter((m) => m.id !== String(appointment.collaborator_id))
+                            if (!teammates.length) return null
+                            return (
+                              <span className="schedule-team-line">
+                                <UsersRound size={12} />
+                                <span><strong>Equipe:</strong> {teammates.map((m) => `${m.name} (${m.roleLabel})`).join(', ')}</span>
+                              </span>
+                            )
+                          })()}
                           {[
                             ['Materiais', appointment.materials],
                             ['Equipamentos', appointment.equipment],
@@ -1929,6 +2027,22 @@ export default function ProgrammingPage({
 
                           <p className="weekly-card-desc">{apt.activity_description}</p>
 
+                          {(() => {
+                            if (apt.cancelled) return null
+                            const ticketKey = apt.ticket_id ? String(apt.ticket_id) : apt.protocol ? `proto:${apt.protocol}` : null
+                            if (!ticketKey) return null
+                            const dayIso = programmingDateString(new Date(apt.starts_at))
+                            const teammates = (weeklyTicketTeamMap.get(`${dayIso}|${ticketKey}`) || []).filter((m) => m.id !== String(apt.collaborator_id))
+                            if (!teammates.length) return null
+                            const teamText = teammates.map((m) => `${m.name} (${m.roleLabel})`).join(', ')
+                            return (
+                              <div className="weekly-team-line" title={teamText}>
+                                <UsersRound size={11} />
+                                <span><strong>Equipe:</strong> {teamText}</span>
+                              </div>
+                            )
+                          })()}
+
                           {(apt.materials.length > 0 || apt.equipment.length > 0 || apt.tools.length > 0) && (
                             <div className="weekly-card-kits">
                               {apt.materials.length > 0 && (
@@ -2188,6 +2302,22 @@ export default function ProgrammingPage({
                                   </div>
 
                                   <p className="weekly-card-desc">{apt.activity_description}</p>
+
+                                  {(() => {
+                                    if (apt.cancelled) return null
+                                    const ticketKey = apt.ticket_id ? String(apt.ticket_id) : apt.protocol ? `proto:${apt.protocol}` : null
+                                    if (!ticketKey) return null
+                                    const dayIso = programmingDateString(new Date(apt.starts_at))
+                                    const teammates = (weeklyTicketTeamMap.get(`${dayIso}|${ticketKey}`) || []).filter((m) => m.id !== String(apt.collaborator_id))
+                                    if (!teammates.length) return null
+                                    const teamText = teammates.map((m) => `${m.name} (${m.roleLabel})`).join(', ')
+                                    return (
+                                      <div className="weekly-team-line" title={teamText}>
+                                        <UsersRound size={11} />
+                                        <span><strong>Equipe:</strong> {teamText}</span>
+                                      </div>
+                                    )
+                                  })()}
 
                                   <div className="weekly-card-footer">
                                     <div className="weekly-card-checks">

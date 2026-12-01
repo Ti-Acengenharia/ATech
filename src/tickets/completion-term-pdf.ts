@@ -1,31 +1,48 @@
-import type { Color, PDFFont, PDFPage } from 'pdf-lib'
+import type { Color, PDFFont, PDFImage, PDFPage } from 'pdf-lib'
 import type { TicketSummary } from './types'
 
 export interface CompletionTermData {
   serviceStartDate: string
   activities: string
+  isBlankTemplate?: boolean
+  signedDateBr?: string
   engineeringSignature?: string
   clientName?: string
   clientDocument?: string
   clientSignature?: string
 }
 
-const pageWidth = 595.28
-const pageHeight = 841.89
-const margin = 42
-const contentWidth = pageWidth - margin * 2
-const navy = { r: 0.08, g: 0.2, b: 0.35 }
-const blue = { r: 0.13, g: 0.38, b: 0.58 }
-const paleBlue = { r: 0.93, g: 0.96, b: 0.98 }
-const ink = { r: 0.15, g: 0.2, b: 0.25 }
-const muted = { r: 0.39, g: 0.46, b: 0.52 }
-const border = { r: 0.82, g: 0.87, b: 0.91 }
-const white = { r: 1, g: 1, b: 1 }
+interface WrappedLine {
+  text: string
+  isParagraphEnd: boolean
+}
 
-function wrapText(value: string, maxWidth: number, font: PDFFont, size: number) {
-  return value.split(/\r?\n/).flatMap((paragraph) => {
+const PAGE_W = 595.28
+const PAGE_H = 841.89
+const MARGIN = 44
+const CONTENT_W = PAGE_W - MARGIN * 2
+
+function formatDateBr(value: string | undefined): string {
+  if (!value) return '____/____/________'
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(value.trim())
+  if (!match) return value
+  return `${match[3]}/${match[2]}/${match[1]}`
+}
+
+function getTodayBr(): string {
+  return new Intl.DateTimeFormat('pt-BR', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+  }).format(new Date())
+}
+
+function wrapTextWithMeta(text: string, maxWidth: number, font: PDFFont, size: number): WrappedLine[] {
+  const safe = (text || '').trim()
+  if (!safe) return []
+  return safe.split(/\r?\n/).flatMap((paragraph) => {
     const words = paragraph.trim().split(/\s+/).filter(Boolean)
-    if (!words.length) return ['']
+    if (!words.length) return [{ text: '', isParagraphEnd: true }]
     const lines: string[] = []
     let current = ''
     for (const word of words) {
@@ -35,315 +52,505 @@ function wrapText(value: string, maxWidth: number, font: PDFFont, size: number) 
       } else {
         if (current) lines.push(current)
         current = ''
-        for (const character of Array.from(word)) {
-          const segment = current + character
-          if (font.widthOfTextAtSize(segment, size) > maxWidth && current) {
-            lines.push(current)
-            current = character
-          } else {
-            current = segment
+        if (font.widthOfTextAtSize(word, size) <= maxWidth) {
+          current = word
+        } else {
+          for (const ch of Array.from(word)) {
+            const seg = current + ch
+            if (font.widthOfTextAtSize(seg, size) > maxWidth && current) {
+              lines.push(current)
+              current = ch
+            } else {
+              current = seg
+            }
           }
         }
       }
     }
     if (current) lines.push(current)
-    return lines
+    return lines.map((line, index) => ({
+      text: line,
+      isParagraphEnd: index === lines.length - 1,
+    }))
   })
 }
 
-function drawPageHeader(
+function drawJustifiedLine(
   page: PDFPage,
-  font: PDFFont,
-  bold: PDFFont,
-  protocol: string,
-  pageNumber: number,
-  totalPages: number,
-  color: (value: { r: number; g: number; b: number }) => Color,
-) {
-  page.drawRectangle({ x: 0, y: pageHeight - 112, width: pageWidth, height: 112, color: color(navy) })
-  page.drawText('AC', { x: margin, y: pageHeight - 63, size: 26, font: bold, color: color(white) })
-  page.drawText('ENGENHARIA', { x: margin + 2, y: pageHeight - 78, size: 7, font, color: color(white) })
-  page.drawText('ASSISTÊNCIA TÉCNICA', { x: 168, y: pageHeight - 48, size: 9, font: bold, color: color(white) })
-  page.drawText('TERMO DE FINALIZAÇÃO DE SERVIÇO', { x: 168, y: pageHeight - 69, size: 14, font: bold, color: color(white) })
-  page.drawText(`PROTOCOLO  #${protocol}`, {
-    x: pageWidth - margin - 148,
-    y: pageHeight - 48,
-    size: 8,
-    font: bold,
-    color: color(white),
-    maxWidth: 148,
-  })
-  page.drawText(`${pageNumber} / ${totalPages}`, {
-    x: pageWidth - margin - 22,
-    y: pageHeight - 78,
-    size: 8,
-    font,
-    color: color(white),
-  })
-}
-
-function drawFooter(page: PDFPage, font: PDFFont, color: (value: { r: number; g: number; b: number }) => Color) {
-  page.drawLine({
-    start: { x: margin, y: 34 },
-    end: { x: pageWidth - margin, y: 34 },
-    thickness: 0.6,
-    color: color(border),
-  })
-  page.drawText('AC Engenharia · Termo de finalização de serviço', {
-    x: margin,
-    y: 20,
-    size: 7,
-    font,
-    color: color(muted),
-  })
-}
-
-function drawField(
-  page: PDFPage,
-  label: string,
-  value: string,
+  line: WrappedLine,
   x: number,
   y: number,
-  width: number,
+  maxWidth: number,
+  font: PDFFont,
+  size: number,
+  color: Color,
+) {
+  const trimmed = line.text.trim()
+  if (!trimmed) return
+
+  const words = trimmed.split(/\s+/)
+  if (line.isParagraphEnd || words.length <= 1) {
+    page.drawText(trimmed, { x, y, size, font, color })
+    return
+  }
+
+  const wordsWidth = words.reduce((sum, w) => sum + font.widthOfTextAtSize(w, size), 0)
+  const extraSpace = maxWidth - wordsWidth
+  // Evita espaçamento exagerado caso uma palavra muito longa tenha forçado quebra precoce
+  const spaceGap = extraSpace / (words.length - 1)
+  const normalSpace = font.widthOfTextAtSize(' ', size)
+  if (spaceGap <= 0 || spaceGap > normalSpace * 4.5) {
+    page.drawText(trimmed, { x, y, size, font, color })
+    return
+  }
+
+  let cursorX = x
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i]
+    page.drawText(word, { x: cursorX, y, size, font, color })
+    cursorX += font.widthOfTextAtSize(word, size) + spaceGap
+  }
+}
+
+async function loadLogoPng(pdfDoc: import('pdf-lib').PDFDocument): Promise<PDFImage | null> {
+  try {
+    const res = await fetch('/logo-ac.png')
+    if (!res.ok) return null
+    const bytes = new Uint8Array(await res.arrayBuffer())
+    return await pdfDoc.embedPng(bytes)
+  } catch {
+    return null
+  }
+}
+
+async function embedDataImage(
+  pdfDoc: import('pdf-lib').PDFDocument,
+  dataUrlOrBase64: string,
+): Promise<PDFImage | null> {
+  try {
+    const clean = dataUrlOrBase64.trim()
+    if (!clean) return null
+    const isJpeg = clean.startsWith('data:image/jpeg') || clean.startsWith('data:image/jpg')
+    const base64 = clean.includes(',') ? clean.split(',')[1] : clean
+    const binary = atob(base64)
+    const bytes = new Uint8Array(binary.length)
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i)
+    }
+    return isJpeg ? await pdfDoc.embedJpg(bytes) : await pdfDoc.embedPng(bytes)
+  } catch {
+    return null
+  }
+}
+
+function drawHeader(
+  page: PDFPage,
   font: PDFFont,
   bold: PDFFont,
-  color: (value: { r: number; g: number; b: number }) => Color,
+  logo: PDFImage | null,
+  pageNumber: number,
+  totalPages: number,
+  rgb: typeof import('pdf-lib').rgb,
 ) {
-  page.drawText(label.toLocaleUpperCase('pt-BR'), {
-    x: x + 11,
-    y: y + 25,
-    size: 6.5,
-    font: bold,
-    color: color(muted),
-  })
-  page.drawText(value || '—', {
-    x: x + 11,
-    y: y + 10,
-    size: 9,
-    font,
-    color: color(ink),
-    maxWidth: width - 22,
-  })
-}
+  const topY = PAGE_H - 36
 
-async function drawSignaturePanel(
-  page: PDFPage,
-  data: CompletionTermData,
-  signatures: boolean,
-  bold: PDFFont,
-  document: import('pdf-lib').PDFDocument,
-  y: number,
-  color: (value: { r: number; g: number; b: number }) => Color,
-) {
-  const gap = 9
-  const panelWidth = (contentWidth - gap) / 2
-  const panelHeight = 115
-  const panels = [
-    { title: 'AC ENGENHARIA', signature: data.engineeringSignature },
-    { title: 'CLIENTE', signature: data.clientSignature },
-  ]
-
-  page.drawText('ASSINATURAS', { x: margin, y: y + panelHeight + 17, size: 8, font: bold, color: color(navy) })
-  for (const [index, panel] of panels.entries()) {
-    const x = margin + index * (panelWidth + gap)
-    page.drawRectangle({
-      x,
-      y,
-      width: panelWidth,
-      height: panelHeight,
-      borderColor: color(border),
-      borderWidth: 0.8,
-      color: color(white),
+  // Logo AC à esquerda
+  if (logo) {
+    const dims = logo.scaleToFit(76, 36)
+    page.drawImage(logo, {
+      x: MARGIN,
+      y: topY - dims.height + 6,
+      width: dims.width,
+      height: dims.height,
     })
-    page.drawRectangle({ x, y, width: panelWidth, height: 25, color: color(paleBlue) })
-    page.drawText(panel.title, { x: x + 9, y: y + 9, size: 7, font: bold, color: color(blue) })
-    page.drawLine({
-      start: { x: x + 10, y: y + 31 },
-      end: { x: x + panelWidth - 10, y: y + 31 },
-      thickness: 0.6,
-      color: color(border),
+  } else {
+    page.drawText('AC', {
+      x: MARGIN,
+      y: topY - 14,
+      size: 22,
+      font: bold,
+      color: rgb(0.08, 0.24, 0.56),
     })
-    if (signatures && panel.signature) {
-      const image = await document.embedPng(panel.signature)
-      const imageHeight = 46
-      const imageWidth = Math.min(panelWidth - 28, imageHeight * image.width / image.height)
-      page.drawImage(image, {
-        x: x + (panelWidth - imageWidth) / 2,
-        y: y + 38,
-        width: imageWidth,
-        height: imageHeight,
-      })
-    }
   }
-}
 
-export async function createCompletionTermPdf(ticket: TicketSummary, data: CompletionTermData) {
-  const { PDFDocument, StandardFonts, rgb } = await import('pdf-lib')
-  const document = await PDFDocument.create()
-  const font = await document.embedFont(StandardFonts.Helvetica)
-  const bold = await document.embedFont(StandardFonts.HelveticaBold)
-  const color = (value: { r: number; g: number; b: number }) => rgb(value.r, value.g, value.b)
-
-  const activities = wrapText(data.activities, contentWidth - 26, font, 9.5)
-  const lineHeight = 14
-  const activityBoxPadding = 14
-  const firstPageTop = pageHeight - 138
-  const metadataHeight = 76
-  const sectionGap = 16
-  const activityTitleHeight = 31
-  const signatureBlockHeight = 150
-  const metadataY = firstPageTop - metadataHeight
-  const statement = `Eu, ${data.clientName?.trim() || '________________________________'}, documento ${data.clientDocument?.trim() || '____________________'}, declaro que o serviço referente ao protocolo ${ticket.protocol} foi concluído no empreendimento ${ticket.enterprise || '____________________________'}, bloco ${ticket.block || '________'}, unidade ${ticket.unit || '________'}, conforme as atividades descritas neste termo.`
-  const statementLines = wrapText(statement, contentWidth - 18, font, 8.5)
-  const statementHeight = statementLines.length * 12 + 12
-  const activityBoxTop = metadataY - sectionGap - 28 - statementHeight - sectionGap - activityTitleHeight
-  const firstCapacityWithSignatures = Math.max(
-    0,
-    Math.floor((activityBoxTop - activityBoxPadding * 2 - 65 - signatureBlockHeight) / lineHeight),
-  )
-  const firstCapacityWithoutSignatures = Math.max(
-    1,
-    Math.floor((activityBoxTop - activityBoxPadding * 2 - 65) / lineHeight),
-  )
-  const continuedBoxTop = pageHeight - 140 - sectionGap
-  const continuedCapacityWithSignatures = Math.max(
-    1,
-    Math.floor((continuedBoxTop - activityBoxPadding * 2 - 65 - signatureBlockHeight) / lineHeight),
-  )
-  const continuedCapacityWithoutSignatures = Math.max(
-    1,
-    Math.floor((continuedBoxTop - activityBoxPadding * 2 - 65) / lineHeight),
-  )
-  const firstPageHasSignatures = activities.length <= firstCapacityWithSignatures
-  const firstCapacity = firstPageHasSignatures
-    ? firstCapacityWithSignatures
-    : Math.min(
-      firstCapacityWithoutSignatures,
-      Math.max(firstCapacityWithSignatures, activities.length - continuedCapacityWithSignatures),
-    )
-  const firstLines = activities.slice(0, firstCapacity)
-  const remaining = activities.slice(firstLines.length)
-  let continuedPages = 0
-  if (remaining.length) {
-    continuedPages = 1
-    let pagesBeforeFinal = remaining.length - continuedCapacityWithSignatures
-    while (pagesBeforeFinal > 0) {
-      continuedPages += 1
-      pagesBeforeFinal -= continuedCapacityWithoutSignatures
-    }
-  }
-  const totalPages = 1 + continuedPages
-  const pages = Array.from({ length: totalPages }, () => document.addPage([pageWidth, pageHeight]))
-
-  pages.forEach((page, index) => drawPageHeader(page, font, bold, ticket.protocol, index + 1, totalPages, color))
-  const firstPage = pages[0]
-  let y = firstPageTop
-  firstPage.drawRectangle({ x: margin, y: metadataY, width: contentWidth, height: metadataHeight, color: color(paleBlue) })
-  firstPage.drawRectangle({ x: margin, y: metadataY, width: contentWidth, height: metadataHeight, borderColor: color(border), borderWidth: 0.8 })
-
-  const fieldGap = 7
-  const fieldWidth = (contentWidth - fieldGap * 3) / 4
-  const fields = [
-    ['EMPREENDIMENTO', ticket.enterprise || 'Não informado'],
-    ['BLOCO', ticket.block || 'Não informado'],
-    ['UNIDADE', ticket.unit || 'Não informada'],
-    ['PROTOCOLO', ticket.protocol],
-  ]
-  fields.forEach(([label, value], index) => {
-    drawField(firstPage, label, value, margin + index * (fieldWidth + fieldGap), metadataY, fieldWidth, font, bold, color)
-  })
-  const clientMetadataGap = 8
-  const serviceDateWidth = 120
-  const clientNameWidth = 230
-  const clientDocumentWidth = contentWidth - serviceDateWidth - clientNameWidth - clientMetadataGap * 2
-  drawField(firstPage, 'INÍCIO DO SERVIÇO', formatDate(data.serviceStartDate), margin, metadataY + 37, serviceDateWidth, font, bold, color)
-  drawField(firstPage, 'CLIENTE', data.clientName ?? '', margin + serviceDateWidth + clientMetadataGap, metadataY + 37, clientNameWidth, font, bold, color)
-  drawField(firstPage, 'RG/CPF DO CLIENTE', data.clientDocument ?? '', margin + serviceDateWidth + clientNameWidth + clientMetadataGap * 2, metadataY + 37, clientDocumentWidth, font, bold, color)
-
-  y = metadataY - sectionGap
-  firstPage.drawText('DECLARAÇÃO', { x: margin, y: y - 10, size: 8, font: bold, color: color(blue) })
-  y -= 28
-  firstPage.drawRectangle({
-    x: margin,
-    y: y - statementLines.length * 12 - 12,
-    width: contentWidth,
-    height: statementLines.length * 12 + 12,
-    color: color(white),
-    borderColor: color(border),
-    borderWidth: 0.8,
-  })
-  statementLines.forEach((line, index) => firstPage.drawText(line, {
-    x: margin + 9,
-    y: y - 8 - index * 12,
-    size: 8.5,
+  // Centro: ASSISTÊNCIA TÉCNICA / RELATÓRIO DE FINALIZAÇÃO DA REVISÃO
+  const title1 = 'ASSISTÊNCIA TÉCNICA'
+  const w1 = font.widthOfTextAtSize(title1, 13)
+  page.drawText(title1, {
+    x: (PAGE_W - w1) / 2,
+    y: topY - 8,
+    size: 13,
     font,
-    color: color(ink),
-  }))
-  y -= statementLines.length * 12 + 12 + sectionGap
-  firstPage.drawText('ATIVIDADES REALIZADAS', { x: margin, y: y - 10, size: 8, font: bold, color: color(blue) })
-  y -= activityTitleHeight
-  const firstBoxHeight = firstLines.length * lineHeight + activityBoxPadding * 2
-  firstPage.drawRectangle({
-    x: margin,
-    y: y - firstBoxHeight,
-    width: contentWidth,
-    height: firstBoxHeight,
-    color: color(white),
-    borderColor: color(border),
-    borderWidth: 0.8,
+    color: rgb(0.08, 0.1, 0.14),
   })
-  firstLines.forEach((line, index) => firstPage.drawText(line, {
-    x: margin + activityBoxPadding,
-    y: y - activityBoxPadding - 8 - index * lineHeight,
+
+  const title2 = 'RELATÓRIO DE FINALIZAÇÃO DA REVISÃO'
+  const w2 = font.widthOfTextAtSize(title2, 9.5)
+  page.drawText(title2, {
+    x: (PAGE_W - w2) / 2,
+    y: topY - 22,
     size: 9.5,
     font,
-    color: color(ink),
-  }))
+    color: rgb(0.15, 0.18, 0.22),
+  })
 
-  let remainingLines = remaining
-  for (const [index, page] of pages.slice(1).entries()) {
-    const isLastPage = index === pages.length - 2
-    const capacity = isLastPage
-      ? continuedCapacityWithSignatures
-      : Math.min(continuedCapacityWithoutSignatures, Math.max(0, remainingLines.length - continuedCapacityWithSignatures))
-    const lines = remainingLines.slice(0, capacity)
-    remainingLines = remainingLines.slice(lines.length)
-    const headingY = pageHeight - 140
-    page.drawText('ATIVIDADES REALIZADAS · CONTINUAÇÃO', {
-      x: margin,
-      y: headingY,
-      size: 8,
-      font: bold,
-      color: color(blue),
-    })
-    const boxY = headingY - sectionGap
-    const boxHeight = lines.length * lineHeight + activityBoxPadding * 2
-    page.drawRectangle({
-      x: margin,
-      y: boxY - boxHeight,
-      width: contentWidth,
-      height: boxHeight,
-      color: color(white),
-      borderColor: color(border),
-      borderWidth: 0.8,
-    })
-    lines.forEach((line, lineIndex) => page.drawText(line, {
-      x: margin + activityBoxPadding,
-      y: boxY - activityBoxPadding - 8 - lineIndex * lineHeight,
-      size: 9.5,
+  // Direita: controle do documento (mantendo Revisão 03 e Data 01/12/2026 conforme modelo AT003)
+  const metaLines = [
+    `Página ${pageNumber} de ${totalPages}`,
+    'Revisão: 03',
+    'Código: AT003',
+    'Data: 01/12/2026',
+  ]
+  metaLines.forEach((line, idx) => {
+    const lw = font.widthOfTextAtSize(line, 8.5)
+    page.drawText(line, {
+      x: PAGE_W - MARGIN - lw,
+      y: topY - idx * 10.5,
+      size: 8.5,
       font,
-      color: color(ink),
-    }))
-  }
+      color: rgb(0.18, 0.22, 0.28),
+    })
+  })
 
-  const lastPage = pages[pages.length - 1]
-  await drawSignaturePanel(lastPage, data, Boolean(data.engineeringSignature || data.clientSignature), bold, document, 65, color)
-
-  pages.forEach((page) => drawFooter(page, font, color))
-  return document.save()
+  return topY - 62
 }
 
-function formatDate(value: string) {
-  const [year, month, day] = value.split('-')
-  return `${day}/${month}/${year}`
+function drawInstitutionalFooter(
+  page: PDFPage,
+  font: PDFFont,
+  rgb: typeof import('pdf-lib').rgb,
+) {
+  const footerColor = rgb(0.12, 0.3, 0.48)
+  const y1 = 44
+  const y2 = 34
+  const fontSize = 7.5
+
+  // Esquerda
+  const left1 = 'Rua IV, 18 – Jabotiana'
+  const left2 = 'Aracaju-SE – 49.095-000'
+  page.drawText(left1, { x: MARGIN + 22, y: y1, size: fontSize, font, color: footerColor })
+  page.drawText(left2, { x: MARGIN + 18, y: y2, size: fontSize, font, color: footerColor })
+
+  // Centro
+  const mid1 = 'CNPJ: 13.358.072/0001-57'
+  const mid2 = 'IE.: 27.077.884-5'
+  const mid1W = font.widthOfTextAtSize(mid1, fontSize)
+  const mid2W = font.widthOfTextAtSize(mid2, fontSize)
+  page.drawText(mid1, { x: (PAGE_W - mid1W) / 2, y: y1, size: fontSize, font, color: footerColor })
+  page.drawText(mid2, { x: (PAGE_W - mid2W) / 2, y: y2, size: fontSize, font, color: footerColor })
+
+  // Direita
+  const right1 = 'TEL: (79) 3251-9100'
+  const right2 = 'contato@acengenhariase.com.br'
+  const right1W = font.widthOfTextAtSize(right1, fontSize)
+  const right2W = font.widthOfTextAtSize(right2, fontSize)
+  page.drawText(right1, { x: PAGE_W - MARGIN - right1W - 14, y: y1, size: fontSize, font, color: footerColor })
+  page.drawText(right2, { x: PAGE_W - MARGIN - right2W, y: y2, size: fontSize, font, color: footerColor })
+}
+
+export async function createCompletionTermPdf(ticket: TicketSummary, data: CompletionTermData): Promise<Uint8Array> {
+  const { PDFDocument, StandardFonts, rgb } = await import('pdf-lib')
+  const pdfDoc = await PDFDocument.create()
+  const font = await pdfDoc.embedFont(StandardFonts.Helvetica)
+  const bold = await pdfDoc.embedFont(StandardFonts.HelveticaBold)
+  const italic = await pdfDoc.embedFont(StandardFonts.HelveticaOblique)
+  const logo = await loadLogoPng(pdfDoc)
+
+  const isBlank = Boolean(data.isBlankTemplate)
+  const ink = rgb(0.08, 0.1, 0.14)
+  const borderColor = rgb(0.2, 0.23, 0.28)
+  const mutedInk = rgb(0.32, 0.36, 0.42)
+
+  const blockUnit = [ticket.block, ticket.unit].filter(Boolean).join(' / ')
+  const clientNameText = data.clientName?.trim() || '________________________________________'
+  const clientDocText = data.clientDocument?.trim() || '_____________________'
+  const enterpriseText = ticket.enterprise?.trim() || '___________________________'
+  const blockUnitText = blockUnit || '_____________________'
+  const startDateText = !data.serviceStartDate ? '____/____/________' : formatDateBr(data.serviceStartDate)
+  const protocolText = ticket.protocol?.trim() || '_____________________'
+
+  const paragraph1 =
+    `Eu ${clientNameText}, CPF n.º ${clientDocText}, empreendimento ${enterpriseText}, bloco/unidade ` +
+    `${blockUnitText}, venho por meio deste atestar a execução da revisão iniciada no dia ${startDateText}, ` +
+    `referente ao protocolo n.º ${protocolText}, e declaro para os devidos fins que a revisão foi finalizada ` +
+    `de acordo com as atividades descritas abaixo e que são verdadeiras as informações prestadas no presente ` +
+    `documento, sob as penas do art. 299 do Código Penal.`
+
+  const paragraph2 =
+    'A revisão foi executada de acordo com o regulamento interno do empreendimento, observando horários para ' +
+    'circulação de funcionários e barulho.'
+
+  const bodyFontSize = 10.2
+  const bodyLineHeight = 19.5
+  const p1Lines = wrapTextWithMeta(paragraph1, CONTENT_W, font, bodyFontSize)
+  const p2Lines = wrapTextWithMeta(paragraph2, CONTENT_W, font, bodyFontSize)
+
+  const activityFontSize = 9.5
+  const activityInnerWidth = CONTENT_W - 18
+  const hasActivitiesText = Boolean(data.activities.trim())
+  const activityRowsRaw = hasActivitiesText
+    ? wrapTextWithMeta(data.activities, activityInnerWidth, font, activityFontSize)
+    : []
+
+  // Quantidade de linhas depende diretamente da quantidade de texto nas atividades.
+  // Apenas quando não houver texto algum (termo em branco manual), gera 8 linhas pautadas.
+  const activityRows: WrappedLine[] = hasActivitiesText
+    ? activityRowsRaw
+    : Array.from({ length: 8 }, () => ({ text: '', isParagraphEnd: true }))
+
+  const rowHeight = 20
+  const tableHeaderHeight = 20
+  const signatureBlockReserve = 120
+  const footerReserve = 66
+
+  const page1HeaderBottom = PAGE_H - 36 - 62
+  const afterTitleY = page1HeaderBottom - 36
+  const afterP1Y = afterTitleY - p1Lines.length * bodyLineHeight - 12
+  const afterP2Y = afterP1Y - p2Lines.length * 16 - 18
+  const page1TableTop = afterP2Y - 16
+  const page1AvailWithSig = page1TableTop - tableHeaderHeight - (footerReserve + signatureBlockReserve)
+  const page1AvailWithoutSig = page1TableTop - tableHeaderHeight - footerReserve
+
+  const capPage1WithSig = Math.max(1, Math.floor(page1AvailWithSig / rowHeight))
+  const capPage1WithoutSig = Math.max(1, Math.floor(page1AvailWithoutSig / rowHeight))
+
+  const contTableTop = PAGE_H - 36 - 62 - 26
+  const capContWithSig = Math.max(1, Math.floor((contTableTop - tableHeaderHeight - (footerReserve + signatureBlockReserve)) / rowHeight))
+  const capContWithoutSig = Math.max(1, Math.floor((contTableTop - tableHeaderHeight - footerReserve) / rowHeight))
+
+  const pageSlices: WrappedLine[][] = []
+  if (activityRows.length <= capPage1WithSig) {
+    pageSlices.push(activityRows)
+  } else {
+    pageSlices.push(activityRows.slice(0, capPage1WithoutSig))
+    let cursor = capPage1WithoutSig
+    while (cursor < activityRows.length) {
+      const remaining = activityRows.length - cursor
+      if (remaining <= capContWithSig) {
+        pageSlices.push(activityRows.slice(cursor))
+        cursor = activityRows.length
+      } else {
+        pageSlices.push(activityRows.slice(cursor, cursor + capContWithoutSig))
+        cursor += capContWithoutSig
+      }
+    }
+  }
+
+  const totalPages = pageSlices.length
+  const pages = Array.from({ length: totalPages }, () => pdfDoc.addPage([PAGE_W, PAGE_H]))
+
+  for (let pIdx = 0; pIdx < totalPages; pIdx++) {
+    const page = pages[pIdx]
+    let y = drawHeader(page, font, bold, logo, pIdx + 1, totalPages, rgb)
+
+    if (pIdx === 0) {
+      const mainTitle = 'RELATÓRIO DE FINALIZAÇÃO DA REVISÃO'
+      const mtW = bold.widthOfTextAtSize(mainTitle, 11.5)
+      page.drawText(mainTitle, {
+        x: (PAGE_W - mtW) / 2,
+        y: y - 4,
+        size: 11.5,
+        font: bold,
+        color: ink,
+      })
+      y -= 36
+
+      for (const line of p1Lines) {
+        drawJustifiedLine(page, line, MARGIN, y, CONTENT_W, font, bodyFontSize, ink)
+        y -= bodyLineHeight
+      }
+
+      y -= 10
+      for (const line of p2Lines) {
+        drawJustifiedLine(page, line, MARGIN, y, CONTENT_W, font, bodyFontSize, ink)
+        y -= 16
+      }
+
+      y -= 14
+    } else {
+      y -= 6
+    }
+
+    // Título da tabela
+    const tableTitle = pIdx === 0 ? 'ATIVIDADES REALIZADAS' : 'ATIVIDADES REALIZADAS (CONTINUAÇÃO)'
+    const ttW = bold.widthOfTextAtSize(tableTitle, 10)
+    page.drawText(tableTitle, {
+      x: (PAGE_W - ttW) / 2,
+      y,
+      size: 10,
+      font: bold,
+      color: ink,
+    })
+    y -= 8
+
+    // Tabela de atividades (altura 100% proporcional ao número de linhas)
+    const rows = pageSlices[pIdx]
+    const totalTableH = tableHeaderHeight + rows.length * rowHeight
+    const tableBottom = y - totalTableH
+
+    page.drawRectangle({
+      x: MARGIN,
+      y: tableBottom,
+      width: CONTENT_W,
+      height: totalTableH,
+      borderColor,
+      borderWidth: 1,
+    })
+
+    const hintText = 'Deve-se informar quais atividades foram realizadas.'
+    const hintW = italic.widthOfTextAtSize(hintText, 9)
+    page.drawText(hintText, {
+      x: (PAGE_W - hintW) / 2,
+      y: y - 13.5,
+      size: 9,
+      font: italic,
+      color: ink,
+    })
+
+    let rowY = y - tableHeaderHeight
+    page.drawLine({
+      start: { x: MARGIN, y: rowY },
+      end: { x: MARGIN + CONTENT_W, y: rowY },
+      thickness: 0.8,
+      color: borderColor,
+    })
+
+    for (let r = 0; r < rows.length; r++) {
+      const rowLine = rows[r]
+      if (rowLine.text) {
+        drawJustifiedLine(page, rowLine, MARGIN + 9, rowY - 14, activityInnerWidth, font, activityFontSize, ink)
+      }
+      rowY -= rowHeight
+      if (r < rows.length - 1) {
+        page.drawLine({
+          start: { x: MARGIN, y: rowY },
+          end: { x: MARGIN + CONTENT_W, y: rowY },
+          thickness: 0.7,
+          color: borderColor,
+        })
+      }
+    }
+
+    // Assinaturas na última página
+    if (pIdx === totalPages - 1) {
+      const sigLineY = Math.max(96, Math.min(tableBottom - 68, 155))
+      const colGap = 24
+      const colW = (CONTENT_W - colGap * 2) / 3
+
+      // Coluna 1: Local e Data
+      const col1X = MARGIN
+      if (isBlank) {
+        const blankDateLine = '_______________, ___/___/_____'
+        page.drawText(blankDateLine, {
+          x: col1X,
+          y: sigLineY + 2,
+          size: 9.5,
+          font,
+          color: ink,
+        })
+      } else {
+        const dateLabel = `Aracaju/SE, ${data.signedDateBr || getTodayBr()}`
+        const dw = font.widthOfTextAtSize(dateLabel, 9.5)
+        page.drawText(dateLabel, {
+          x: col1X + Math.max(0, (colW - dw) / 2),
+          y: sigLineY + 4,
+          size: 9.5,
+          font,
+          color: ink,
+        })
+        page.drawLine({
+          start: { x: col1X, y: sigLineY },
+          end: { x: col1X + colW, y: sigLineY },
+          thickness: 0.8,
+          color: ink,
+        })
+      }
+
+      // Coluna 2: AC ENGENHARIA
+      const col2X = MARGIN + colW + colGap
+      if (!isBlank && data.engineeringSignature) {
+        const engImg = await embedDataImage(pdfDoc, data.engineeringSignature)
+        if (engImg) {
+          const dims = engImg.scaleToFit(colW - 14, 42)
+          page.drawImage(engImg, {
+            x: col2X + (colW - dims.width) / 2,
+            y: sigLineY + 4,
+            width: dims.width,
+            height: dims.height,
+          })
+        }
+      }
+      page.drawLine({
+        start: { x: col2X, y: sigLineY },
+        end: { x: col2X + colW, y: sigLineY },
+        thickness: 0.8,
+        color: ink,
+      })
+      const engLabel = 'AC ENGENHARIA'
+      const engW = font.widthOfTextAtSize(engLabel, 9.5)
+      page.drawText(engLabel, {
+        x: col2X + (colW - engW) / 2,
+        y: sigLineY - 13,
+        size: 9.5,
+        font,
+        color: ink,
+      })
+
+      // Coluna 3: CLIENTE
+      const col3X = MARGIN + (colW + colGap) * 2
+      if (!isBlank && data.clientSignature) {
+        const cliImg = await embedDataImage(pdfDoc, data.clientSignature)
+        if (cliImg) {
+          const dims = cliImg.scaleToFit(colW - 14, 42)
+          page.drawImage(cliImg, {
+            x: col3X + (colW - dims.width) / 2,
+            y: sigLineY + 4,
+            width: dims.width,
+            height: dims.height,
+          })
+        }
+      }
+      page.drawLine({
+        start: { x: col3X, y: sigLineY },
+        end: { x: col3X + colW, y: sigLineY },
+        thickness: 0.8,
+        color: ink,
+      })
+      const cliLabel = 'CLIENTE'
+      const cliW = font.widthOfTextAtSize(cliLabel, 9.5)
+      page.drawText(cliLabel, {
+        x: col3X + (colW - cliW) / 2,
+        y: sigLineY - 13,
+        size: 9.5,
+        font,
+        color: ink,
+      })
+      if (!isBlank && data.clientName?.trim()) {
+        const nameLine = data.clientName.trim().slice(0, 34)
+        const nw = font.widthOfTextAtSize(nameLine, 7.2)
+        page.drawText(nameLine, {
+          x: col3X + (colW - nw) / 2,
+          y: sigLineY - 23,
+          size: 7.2,
+          font,
+          color: mutedInk,
+        })
+        if (data.clientDocument?.trim()) {
+          const docLine = `Doc: ${data.clientDocument.trim()}`
+          const docW = font.widthOfTextAtSize(docLine, 7.2)
+          page.drawText(docLine, {
+            x: col3X + (colW - docW) / 2,
+            y: sigLineY - 32,
+            size: 7.2,
+            font,
+            color: mutedInk,
+          })
+        }
+      }
+    }
+
+    drawInstitutionalFooter(page, font, rgb)
+  }
+
+  return pdfDoc.save()
 }

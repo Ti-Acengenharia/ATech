@@ -7,6 +7,7 @@ export interface CvcrmVisitSyncSettings {
   enabled: boolean
   declarationVisibility: VisitDocumentVisibility
   reportVisibility: VisitDocumentVisibility
+  completionTermVisibility: VisitDocumentVisibility
 }
 
 const SETTINGS_KEY = 'cvcrm_visit_sync_settings'
@@ -15,6 +16,7 @@ const DEFAULT_SETTINGS: CvcrmVisitSyncSettings = {
   enabled: false,
   declarationVisibility: 'private',
   reportVisibility: 'private',
+  completionTermVisibility: 'private',
 }
 
 export async function getCvcrmVisitSyncSettings(): Promise<CvcrmVisitSyncSettings> {
@@ -30,6 +32,7 @@ export async function getCvcrmVisitSyncSettings(): Promise<CvcrmVisitSyncSetting
       enabled: typeof raw.enabled === 'boolean' ? raw.enabled : DEFAULT_SETTINGS.enabled,
       declarationVisibility: raw.declarationVisibility === 'public' ? 'public' : 'private',
       reportVisibility: raw.reportVisibility === 'public' ? 'public' : 'private',
+      completionTermVisibility: raw.completionTermVisibility === 'public' ? 'public' : 'private',
     }
   } catch {
     return { ...DEFAULT_SETTINGS }
@@ -44,6 +47,7 @@ export async function saveCvcrmVisitSyncSettings(
     enabled: Boolean(input.enabled),
     declarationVisibility: input.declarationVisibility === 'public' ? 'public' : 'private',
     reportVisibility: input.reportVisibility === 'public' ? 'public' : 'private',
+    completionTermVisibility: input.completionTermVisibility === 'public' ? 'public' : 'private',
   }
 
   await pool.query(

@@ -50,6 +50,7 @@ export type AdminPage =
   | 'logs'
   | 'work-calendar'
   | 'stock-units'
+  | 'maintenances'
 
 interface SessionUser {
   id: number

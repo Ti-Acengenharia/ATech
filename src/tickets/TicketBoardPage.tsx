@@ -772,18 +772,32 @@ export default function TicketBoardPage({
     setSelected((current) => current?.id === ticketId ? updatedTicket : current)
   }
 
-  async function saveSignedTerm(ticket: TicketSummary, bytes: Uint8Array) {
+  async function saveSignedTerm(ticket: TicketSummary, bytes: Uint8Array, signedDateBr: string) {
     let binary = ''
     const chunkSize = 0x8000
     for (let offset = 0; offset < bytes.length; offset += chunkSize) {
       binary += String.fromCharCode(...bytes.subarray(offset, offset + chunkSize))
     }
-    await apiRequest(`/api/tickets/${ticket.id}/completion-terms`, {
-      method: 'POST',
-      body: JSON.stringify({ contentBase64: btoa(binary) }),
-    })
-    setNotice({ kind: 'success', text: `Termo assinado do protocolo #${ticket.protocol} salvo no cartão.` })
+    const res = await apiRequest<{ id: string; fileName: string; cvcrmStatus?: 'sent' | 'error'; cvcrmError?: string | null }>(
+      `/api/tickets/${ticket.id}/completion-terms`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ contentBase64: btoa(binary), signedDateBr }),
+      },
+    )
+    if (res.cvcrmStatus === 'error') {
+      setNotice({
+        kind: 'error',
+        text: `Termo salvo no ATech, mas falhou ao enviar ao CVCRM: ${res.cvcrmError || 'erro desconhecido'}`,
+      })
+    } else {
+      setNotice({
+        kind: 'success',
+        text: `Termo de finalização do protocolo #${ticket.protocol} salvo e enviado ao Construtor de Vendas.`,
+      })
+    }
     setRefreshKey((current) => current + 1)
+    return { cvcrmStatus: res.cvcrmStatus, cvcrmError: res.cvcrmError }
   }
 
   async function downloadCompletionTerm(ticketId: string, term: CompletionTermFile) {
@@ -991,7 +1005,12 @@ export default function TicketBoardPage({
       />
       {termTicket && (
         <Suspense fallback={null}>
-          <CompletionTermModal ticket={termTicket} currentUserName={currentUser.displayName} onClose={() => setTermTicket(null)} onSaveSignedPdf={(bytes) => saveSignedTerm(termTicket, bytes)} />
+          <CompletionTermModal
+            ticket={termTicket}
+            currentUserName={currentUser.displayName}
+            onClose={() => setTermTicket(null)}
+            onSaveSignedPdf={(bytes, _fileName, signedDateBr) => saveSignedTerm(termTicket, bytes, signedDateBr)}
+          />
         </Suspense>
       )}
     </>

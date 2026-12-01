@@ -134,6 +134,7 @@ export default function TicketVisitFormPage({
 
   // Finalization modal state
   const [finalizeModalOpen, setFinalizeModalOpen] = useState(false)
+  const [confirmLeaveSignModal, setConfirmLeaveSignModal] = useState(false)
   const [internalSigBase64, setInternalSigBase64] = useState<string | null>(null)
   const [missingInternalSig, setMissingInternalSig] = useState(false)
   const [clientName, setClientName] = useState('')
@@ -209,6 +210,18 @@ export default function TicketVisitFormPage({
     },
     [ticket.id],
   )
+
+  useEffect(() => {
+    if (!finalizeModalOpen) return
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !submitting) {
+        event.preventDefault()
+        setConfirmLeaveSignModal(true)
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [finalizeModalOpen, submitting])
 
   useEffect(() => {
     if (isInitialLoadRef.current || !visitId) return
@@ -755,13 +768,46 @@ export default function TicketVisitFormPage({
               </div>
             </div>
             <footer className="visit-finalize-footer">
-              <button type="button" className="secondary-button" disabled={submitting} onClick={() => setFinalizeModalOpen(false)}>
-                Cancelar
+              <button type="button" className="secondary-button" disabled={submitting} onClick={() => setConfirmLeaveSignModal(true)}>
+                Voltar
               </button>
               <button type="button" className="primary-button" disabled={submitting} onClick={() => void handleConfirmFinalize()}>
                 {submitting ? 'Gerando PDFs e salvando...' : 'Confirmar e Finalizar'}
               </button>
             </footer>
+          </div>
+        </div>
+      )}
+
+      {finalizeModalOpen && confirmLeaveSignModal && (
+        <div className="completion-confirm-overlay" role="alertdialog" aria-modal="true" aria-labelledby="visit-leave-title">
+          <div className="completion-confirm-dialog">
+            <div className="completion-confirm-icon">
+              <AlertTriangle size={22} />
+            </div>
+            <h3 id="visit-leave-title">Deseja realmente voltar para a tela anterior?</h3>
+            <p>
+              A assinatura do cliente ainda não foi concluída. Confirme apenas se você precisa editar o formulário da visita ou sair desta tela.
+            </p>
+            <div className="completion-confirm-actions">
+              <button
+                type="button"
+                className="primary-button"
+                onClick={() => setConfirmLeaveSignModal(false)}
+              >
+                Continuar na assinatura
+              </button>
+              <button
+                type="button"
+                className="secondary-button"
+                onClick={() => {
+                  setConfirmLeaveSignModal(false)
+                  setFinalizeModalOpen(false)
+                }}
+              >
+                Sim, voltar
+              </button>
+            </div>
           </div>
         </div>
       )}

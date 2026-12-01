@@ -9,6 +9,7 @@ interface CvcrmVisitSyncSettingsData {
   enabled: boolean
   declarationVisibility: VisitDocumentVisibility
   reportVisibility: VisitDocumentVisibility
+  completionTermVisibility: VisitDocumentVisibility
 }
 
 export default function CvcrmVisitSyncSettings() {
@@ -56,6 +57,7 @@ export default function CvcrmVisitSyncSettings() {
         enabled: updated.enabled,
         declarationVisibility: updated.declarationVisibility,
         reportVisibility: updated.reportVisibility,
+        completionTermVisibility: updated.completionTermVisibility ?? 'private',
       })
       setFeedback({ kind: 'success', text: successMessage })
     } catch (err) {
@@ -79,14 +81,14 @@ export default function CvcrmVisitSyncSettings() {
           </div>
           <div>
             <div className="cvcrm-prog-sync-title-badges">
-              <h3 id="cvcrm-visit-sync-heading">Envio Automático de Visitas Técnicas no CVCRM</h3>
+              <h3 id="cvcrm-visit-sync-heading">Envio de Termos e Documentos no CVCRM</h3>
               <span className={`cvcrm-prog-sync-badge ${data.enabled ? 'is-auto-on' : 'is-auto-off'}`}>
                 {data.enabled ? 'Envio Automático Ativo' : 'Envio Automático Pausado'}
               </span>
             </div>
             <p>
-              Controla o envio automático da Declaração de Visita Técnica (AT001) e do Relatório de Vistoria (AT002)
-              em comentários separados ao Construtor de Vendas quando uma visita é finalizada.
+              Controla o envio e a visibilidade da Declaração de Visita Técnica (AT001), do Relatório de Vistoria (AT002)
+              e do Relatório de Finalização da Revisão (AT003) no Construtor de Vendas.
             </p>
           </div>
         </div>
@@ -173,6 +175,22 @@ export default function CvcrmVisitSyncSettings() {
                 <option value="public">Público (Cliente vê)</option>
               </select>
             </label>
+
+            <label className="ticket-form-field" style={{ margin: 0 }}>
+              <span>Termo de Finalização (AT003)</span>
+              <select
+                value={data.completionTermVisibility ?? 'private'}
+                disabled={saving}
+                onChange={(e) =>
+                  setData((prev) =>
+                    prev ? { ...prev, completionTermVisibility: e.target.value === 'public' ? 'public' : 'private' } : prev,
+                  )
+                }
+              >
+                <option value="private">Privado (Interno)</option>
+                <option value="public">Público (Cliente vê)</option>
+              </select>
+            </label>
           </div>
 
           <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
@@ -181,7 +199,7 @@ export default function CvcrmVisitSyncSettings() {
               className="primary-button"
               style={{ minHeight: '34px', fontSize: '12px' }}
               disabled={saving}
-              onClick={() => void saveSettings(data, 'Visibilidade dos documentos de visita salva com sucesso.')}
+              onClick={() => void saveSettings(data, 'Visibilidade dos documentos no CVCRM salva com sucesso.')}
             >
               <Save size={14} /> {saving ? 'Salvando...' : 'Salvar visibilidade'}
             </button>

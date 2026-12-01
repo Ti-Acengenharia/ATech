@@ -38,6 +38,7 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   UsersRound,
+  Wrench,
   Zap,
   X,
 } from 'lucide-react'
@@ -48,7 +49,7 @@ import './atech.css'
 type UserRole = 'admin' | 'member'
 type UserStatus = 'invited' | 'active' | 'suspended'
 export type AccessProfileKey = 'assistencia_tecnica' | 'pos_obra'
-type AdminPage = 'home' | 'tickets' | 'letter-filling' | 'schedule' | 'collaborators' | 'inventory' | 'information' | 'accesses' | 'api-validation' | 'warranties' | 'legal-processes' | 'personal-activities' | 'logs' | 'work-calendar' | 'stock-units'
+type AdminPage = 'home' | 'tickets' | 'letter-filling' | 'schedule' | 'collaborators' | 'inventory' | 'information' | 'accesses' | 'api-validation' | 'warranties' | 'legal-processes' | 'personal-activities' | 'logs' | 'work-calendar' | 'stock-units' | 'maintenances'
 type AppPage = AdminPage | 'not-found'
 
 interface SessionUser {
@@ -133,6 +134,8 @@ const WhatsAppSettings = lazy(() => import('./WhatsAppSettings'))
 const CvcrmProgrammingSyncSettings = lazy(() => import('./CvcrmProgrammingSyncSettings'))
 const CvcrmVisitSyncSettings = lazy(() => import('./CvcrmVisitSyncSettings'))
 const SiengeSettings = lazy(() => import('./SiengeSettings'))
+const MaintenanceAlertSettings = lazy(() => import('./MaintenanceAlertSettings'))
+const MaintenancesPage = lazy(() => import('./MaintenancesPage'))
 const AuditLogsPage = lazy(() => import('./AuditLogsPage'))
 const CalendarManagementPage = lazy(() => import('./CalendarManagementPage'))
 const StockUnitsPage = lazy(() => import('./StockUnitsPage'))
@@ -142,7 +145,7 @@ const PrivacyPolicyModal = lazy(() => import('./PrivacyPolicyModal'))
 
 const allAdminPages: AdminPage[] = [
   'home', 'tickets', 'letter-filling', 'schedule', 'collaborators', 'inventory',
-  'information', 'accesses', 'api-validation', 'warranties', 'legal-processes', 'personal-activities', 'logs', 'work-calendar', 'stock-units',
+  'information', 'accesses', 'api-validation', 'warranties', 'legal-processes', 'personal-activities', 'logs', 'work-calendar', 'stock-units', 'maintenances',
 ]
 
 function readPageFromLocation(): AppPage {
@@ -714,6 +717,7 @@ function AdminScreen({
     { key: 'stock-units', label: 'Unidades em estoque' },
     { key: 'information', label: 'Informações de empreendimentos' },
     { key: 'warranties', label: 'Prazos de garantia' },
+    { key: 'maintenances', label: 'Manutenções preventivas' },
     { key: 'legal-processes', label: 'Processos Jurídicos' },
     { key: 'personal-activities', label: 'Minhas atividades' },
   ]
@@ -972,7 +976,7 @@ function AdminScreen({
 
   useEffect(() => {
     const chamadosPages: AdminPage[] = ['tickets', 'letter-filling']
-    const administracaoPages: AdminPage[] = ['schedule', 'collaborators', 'inventory', 'stock-units', 'warranties', 'information']
+    const administracaoPages: AdminPage[] = ['schedule', 'collaborators', 'inventory', 'stock-units', 'warranties', 'maintenances', 'information']
     const configuracoesPages: AdminPage[] = ['api-validation', 'work-calendar', 'accesses', 'logs']
 
     if (chamadosPages.includes(page as AdminPage)) {
@@ -1198,6 +1202,7 @@ function AdminScreen({
     accesses: 'Acessos',
     'api-validation': 'Validação da API',
     warranties: 'Prazos de garantia',
+    maintenances: 'Manutenções preventivas',
     'legal-processes': 'Processos Jurídicos',
     'personal-activities': 'Minhas atividades',
     inventory: 'Estoque Sienge',
@@ -1240,8 +1245,8 @@ function AdminScreen({
   const hasChamadosAccess = canAccessPage('tickets') || canAccessPage('letter-filling')
   const isChamadosActive = page === 'tickets' || page === 'letter-filling'
 
-  const hasAdminGroupAccess = canAccessPage('schedule') || canAccessPage('collaborators') || canAccessPage('stock-units') || canAccessPage('inventory') || canAccessPage('warranties') || canAccessPage('information')
-  const isAdminGroupActive = (['schedule', 'collaborators', 'inventory', 'stock-units', 'warranties', 'information'] as AdminPage[]).includes(page as AdminPage)
+  const hasAdminGroupAccess = canAccessPage('schedule') || canAccessPage('collaborators') || canAccessPage('stock-units') || canAccessPage('inventory') || canAccessPage('warranties') || canAccessPage('maintenances') || canAccessPage('information')
+  const isAdminGroupActive = (['schedule', 'collaborators', 'inventory', 'stock-units', 'warranties', 'maintenances', 'information'] as AdminPage[]).includes(page as AdminPage)
 
   const hasConfigAccess = canAccessPage('api-validation') || canAccessPage('work-calendar') || canAccessPage('accesses') || canAccessPage('logs')
   const isConfigActive = (['api-validation', 'work-calendar', 'accesses', 'logs'] as AdminPage[]).includes(page as AdminPage)
@@ -1468,6 +1473,18 @@ function AdminScreen({
                     >
                       <ShieldCheck size={15} />
                       <span>Garantias</span>
+                    </button>
+                  )}
+                  {canAccessPage('maintenances') && (
+                    <button
+                      type="button"
+                      title="Manutenções preventivas"
+                      aria-label="Ir para manutenções preventivas"
+                      className={`nav-item nav-subitem ${page === 'maintenances' ? 'nav-item-active' : ''}`}
+                      onClick={() => navigateToPage('maintenances')}
+                    >
+                      <Wrench size={15} />
+                      <span>Manutenções</span>
                     </button>
                   )}
                   {canAccessPage('information') && (
@@ -1707,6 +1724,8 @@ function AdminScreen({
             <EnterpriseInformationPage />
           ) : page === 'warranties' && canAccessPage('warranties') ? (
             <WarrantyManagementPage />
+          ) : page === 'maintenances' && canAccessPage('maintenances') ? (
+            <MaintenancesPage />
           ) : page === 'legal-processes' && canAccessPage('legal-processes') ? (
             <LegalProcessesPage
               currentUser={{ id: user.id, role: user.role }}
@@ -1753,6 +1772,10 @@ function AdminScreen({
 
           <Suspense fallback={null}>
             <SiengeSettings />
+          </Suspense>
+
+          <Suspense fallback={null}>
+            <MaintenanceAlertSettings />
           </Suspense>
 
           <section className="metrics" aria-label="Resumo de acessos">
@@ -2301,6 +2324,7 @@ function FutureModulePage({ page }: { page: AdminPage }) {
     accesses: { title: 'Acessos', description: 'Contas administrativas e convites.', icon: UsersRound },
     'api-validation': { title: 'Validação da API', description: 'Painel de testes e controle da API CVCRM.', icon: Zap },
     warranties: { title: 'Prazos de garantia', description: 'Gestão dos prazos de garantia por subassunto.', icon: ShieldCheck },
+    maintenances: { title: 'Manutenções preventivas', description: 'Planos periódicos, execuções realizadas, evidências e alertas por e-mail.', icon: Wrench },
     'legal-processes': { title: 'Processos Jurídicos', description: 'Gestão de processos, fases, responsáveis e pagamentos.', icon: BriefcaseBusiness },
     'personal-activities': { title: 'Minhas atividades', description: 'Seu quadro privado para organizar atividades.', icon: ListTodo },
     home: { title: 'Início', description: '', icon: LayoutDashboard },
