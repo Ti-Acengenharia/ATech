@@ -1606,18 +1606,28 @@ export default function CollaboratorsPage({
           }
           const sortNumericSizes = (a: string, b: string) => a.localeCompare(b, 'pt-BR', { numeric: true })
 
-          const shirtMap = new Map<string, { shortQty: number; longQty: number; names: string[] }>()
+          const shirtShortMap = new Map<string, { total: number; entries: string[] }>()
+          const shirtLongMap = new Map<string, { total: number; entries: string[] }>()
           const pantsMap = new Map<string, string[]>()
           const bootMap = new Map<string, string[]>()
 
           for (const person of people) {
             if (person.shirt_size) {
               const key = person.shirt_size.trim()
-              const entry = shirtMap.get(key) ?? { shortQty: 0, longQty: 0, names: [] }
-              entry.shortQty += Number(person.shirt_short_sleeve_qty || 0)
-              entry.longQty += Number(person.shirt_long_sleeve_qty || 0)
-              entry.names.push(person.name)
-              shirtMap.set(key, entry)
+              const shortQty = Number(person.shirt_short_sleeve_qty || 0)
+              const longQty = Number(person.shirt_long_sleeve_qty || 0)
+              if (shortQty > 0) {
+                const entry = shirtShortMap.get(key) ?? { total: 0, entries: [] }
+                entry.total += shortQty
+                entry.entries.push(`${person.name} (${shortQty})`)
+                shirtShortMap.set(key, entry)
+              }
+              if (longQty > 0) {
+                const entry = shirtLongMap.get(key) ?? { total: 0, entries: [] }
+                entry.total += longQty
+                entry.entries.push(`${person.name} (${longQty})`)
+                shirtLongMap.set(key, entry)
+              }
             }
             if (person.pants_size !== null && String(person.pants_size).trim() !== '') {
               const key = String(person.pants_size).trim()
@@ -1642,17 +1652,23 @@ export default function CollaboratorsPage({
 
           const summaryRows: SummaryRow[] = []
 
-          for (const size of Array.from(shirtMap.keys()).sort(sortShirtSizes)) {
-            const entry = shirtMap.get(size)!
-            const totalShirts = entry.shortQty + entry.longQty
-            const totalText = totalShirts > 0
-              ? `${totalShirts} (${entry.shortQty} curta · ${entry.longQty} longa)`
-              : `${entry.names.length} colab.`
+          for (const size of Array.from(shirtShortMap.keys()).sort(sortShirtSizes)) {
+            const entry = shirtShortMap.get(size)!
             summaryRows.push({
-              item: 'Camisa',
+              item: 'Camisa Curta',
               size,
-              total: totalText,
-              observation: entry.names.join(', '),
+              total: String(entry.total),
+              observation: entry.entries.join(', '),
+            })
+          }
+
+          for (const size of Array.from(shirtLongMap.keys()).sort(sortShirtSizes)) {
+            const entry = shirtLongMap.get(size)!
+            summaryRows.push({
+              item: 'Camisa Longa',
+              size,
+              total: String(entry.total),
+              observation: entry.entries.join(', '),
             })
           }
 
@@ -1661,8 +1677,8 @@ export default function CollaboratorsPage({
             summaryRows.push({
               item: 'Calça',
               size,
-              total: String(names.length),
-              observation: names.join(', '),
+              total: String(names.length * 2),
+              observation: names.map((name) => `${name} (2)`).join(', '),
             })
           }
 
@@ -1680,9 +1696,9 @@ export default function CollaboratorsPage({
             y += 4
             drawSection(`Resumo consolidado por tamanho (${people.length} colaborador${people.length === 1 ? '' : 'es'})`)
 
-            const colItemW = 28
+            const colItemW = 34
             const colSizeW = 24
-            const colTotalW = 54
+            const colTotalW = 22
             const colObsW = contentWidth - colItemW - colSizeW - colTotalW
             const colItemX = margin
             const colSizeX = colItemX + colItemW
