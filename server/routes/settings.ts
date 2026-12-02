@@ -372,7 +372,11 @@ router.get('/cvcrm-visit-sync', requireAdmin, async (_req, res, next) => {
 })
 
 const cvcrmVisitSyncSettingsSchema = z.object({
-  enabled: z.boolean(),
+  enabled: z.boolean().optional().default(false),
+  declarationEnabled: z.boolean().optional(),
+  reportEnabled: z.boolean().optional(),
+  completionTermEnabled: z.boolean().optional(),
+  executionPhotosEnabled: z.boolean().optional(),
   declarationVisibility: z.enum(['private', 'public']),
   reportVisibility: z.enum(['private', 'public']),
   completionTermVisibility: z.enum(['private', 'public']).default('private'),
@@ -390,7 +394,21 @@ router.put('/cvcrm-visit-sync', requireAdmin, async (req, res, next) => {
 
   try {
     const user = req.session.user!
-    const updated = await saveCvcrmVisitSyncSettings(parsed.data, user.id)
+    const d = parsed.data
+    const updated = await saveCvcrmVisitSyncSettings(
+      {
+        enabled: Boolean(d.enabled),
+        declarationEnabled: d.declarationEnabled ?? d.enabled,
+        reportEnabled: d.reportEnabled ?? d.enabled,
+        completionTermEnabled: d.completionTermEnabled ?? true,
+        executionPhotosEnabled: d.executionPhotosEnabled ?? true,
+        declarationVisibility: d.declarationVisibility,
+        reportVisibility: d.reportVisibility,
+        completionTermVisibility: d.completionTermVisibility,
+        executionPhotosVisibility: d.executionPhotosVisibility,
+      },
+      user.id,
+    )
 
     await recordAuditLog({
       actorUserId: user.id,
@@ -398,8 +416,8 @@ router.put('/cvcrm-visit-sync', requireAdmin, async (req, res, next) => {
       action: 'settings_update',
       resourceType: 'system_settings',
       resourceId: 'cvcrm_visit_sync_settings',
-      summary: `Atualizou envio de documentos ao CVCRM (${updated.enabled ? 'Visitas Ativado' : 'Visitas Desativado'} | Declaração AT001: ${updated.declarationVisibility === 'public' ? 'Pública' : 'Privada'} | Relatório AT002: ${updated.reportVisibility === 'public' ? 'Público' : 'Privado'} | Finalização AT003: ${updated.completionTermVisibility === 'public' ? 'Público' : 'Privado'}).`,
-      metadata: parsed.data,
+      summary: `Atualizou envio de documentos ao CVCRM (AT001: ${updated.declarationEnabled ? updated.declarationVisibility : 'desativado'} | AT002: ${updated.reportEnabled ? updated.reportVisibility : 'desativado'} | AT003: ${updated.completionTermEnabled ? updated.completionTermVisibility : 'desativado'} | Fotos: ${updated.executionPhotosEnabled ? updated.executionPhotosVisibility : 'desativado'}).`,
+      metadata: { ...updated },
     })
 
     res.json({

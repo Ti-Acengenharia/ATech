@@ -5,6 +5,10 @@ export type VisitDocumentVisibility = 'private' | 'public'
 
 export interface CvcrmVisitSyncSettings {
   enabled: boolean
+  declarationEnabled: boolean
+  reportEnabled: boolean
+  completionTermEnabled: boolean
+  executionPhotosEnabled: boolean
   declarationVisibility: VisitDocumentVisibility
   reportVisibility: VisitDocumentVisibility
   completionTermVisibility: VisitDocumentVisibility
@@ -15,6 +19,10 @@ const SETTINGS_KEY = 'cvcrm_visit_sync_settings'
 
 const DEFAULT_SETTINGS: CvcrmVisitSyncSettings = {
   enabled: false,
+  declarationEnabled: false,
+  reportEnabled: false,
+  completionTermEnabled: true,
+  executionPhotosEnabled: true,
   declarationVisibility: 'private',
   reportVisibility: 'private',
   completionTermVisibility: 'private',
@@ -30,8 +38,18 @@ export async function getCvcrmVisitSyncSettings(): Promise<CvcrmVisitSyncSetting
     const raw = res.rows[0]?.setting_value
     if (!raw || typeof raw !== 'object') return { ...DEFAULT_SETTINGS }
 
+    const legacyEnabled = typeof raw.enabled === 'boolean' ? raw.enabled : DEFAULT_SETTINGS.enabled
+    const declarationEnabled = typeof raw.declarationEnabled === 'boolean' ? raw.declarationEnabled : legacyEnabled
+    const reportEnabled = typeof raw.reportEnabled === 'boolean' ? raw.reportEnabled : legacyEnabled
+    const completionTermEnabled = typeof raw.completionTermEnabled === 'boolean' ? raw.completionTermEnabled : DEFAULT_SETTINGS.completionTermEnabled
+    const executionPhotosEnabled = typeof raw.executionPhotosEnabled === 'boolean' ? raw.executionPhotosEnabled : DEFAULT_SETTINGS.executionPhotosEnabled
+
     return {
-      enabled: typeof raw.enabled === 'boolean' ? raw.enabled : DEFAULT_SETTINGS.enabled,
+      enabled: declarationEnabled || reportEnabled || completionTermEnabled || executionPhotosEnabled,
+      declarationEnabled,
+      reportEnabled,
+      completionTermEnabled,
+      executionPhotosEnabled,
       declarationVisibility: raw.declarationVisibility === 'public' ? 'public' : 'private',
       reportVisibility: raw.reportVisibility === 'public' ? 'public' : 'private',
       completionTermVisibility: raw.completionTermVisibility === 'public' ? 'public' : 'private',
@@ -46,8 +64,17 @@ export async function saveCvcrmVisitSyncSettings(
   input: CvcrmVisitSyncSettings,
   userId: number | null,
 ): Promise<CvcrmVisitSyncSettings> {
+  const declarationEnabled = Boolean(input.declarationEnabled)
+  const reportEnabled = Boolean(input.reportEnabled)
+  const completionTermEnabled = Boolean(input.completionTermEnabled)
+  const executionPhotosEnabled = Boolean(input.executionPhotosEnabled)
+
   const sanitized: CvcrmVisitSyncSettings = {
-    enabled: Boolean(input.enabled),
+    enabled: declarationEnabled || reportEnabled || completionTermEnabled || executionPhotosEnabled,
+    declarationEnabled,
+    reportEnabled,
+    completionTermEnabled,
+    executionPhotosEnabled,
     declarationVisibility: input.declarationVisibility === 'public' ? 'public' : 'private',
     reportVisibility: input.reportVisibility === 'public' ? 'public' : 'private',
     completionTermVisibility: input.completionTermVisibility === 'public' ? 'public' : 'private',

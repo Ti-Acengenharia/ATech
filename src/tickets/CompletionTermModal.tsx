@@ -18,9 +18,9 @@ import type { TicketSummary } from './types'
 import { createCompletionTermPdf } from './completion-term-pdf'
 
 export interface CompletionTermSaveResult {
-  cvcrmStatus?: 'sent' | 'error'
+  cvcrmStatus?: 'sent' | 'disabled' | 'error'
   cvcrmError?: string | null
-  photosCvcrmStatus?: 'sent' | 'skipped' | 'error'
+  photosCvcrmStatus?: 'sent' | 'skipped' | 'disabled' | 'error'
   photosSentCount?: number
   photosCvcrmError?: string | null
 }
@@ -607,6 +607,10 @@ export default function CompletionTermModal({
             {cvcrmResult?.cvcrmStatus === 'sent' ? (
               <p style={{ color: '#15803d', fontWeight: 600, marginTop: '4px' }}>
                 Também enviado automaticamente ao Construtor de Vendas (CVCRM).
+              </p>
+            ) : cvcrmResult?.cvcrmStatus === 'disabled' ? (
+              <p style={{ color: '#64748b', fontSize: '0.84rem', marginTop: '4px' }}>
+                Salvo apenas no ATech (envio automático do AT003 ao CVCRM está desativado nas configurações).
               </p>
             ) : cvcrmResult?.cvcrmStatus === 'error' ? (
               <p className="form-error" role="alert" style={{ marginTop: '6px' }}>

@@ -787,9 +787,9 @@ export default function TicketBoardPage({
     const res = await apiRequest<{
       id: string
       fileName: string
-      cvcrmStatus?: 'sent' | 'error'
+      cvcrmStatus?: 'sent' | 'disabled' | 'error'
       cvcrmError?: string | null
-      photosCvcrmStatus?: 'sent' | 'skipped' | 'error'
+      photosCvcrmStatus?: 'sent' | 'skipped' | 'disabled' | 'error'
       photosSentCount?: number
       photosCvcrmError?: string | null
     }>(
@@ -803,6 +803,11 @@ export default function TicketBoardPage({
       setNotice({
         kind: 'error',
         text: `Termo salvo no ATech, mas falhou ao enviar ao CVCRM: ${res.cvcrmError || 'erro desconhecido'}`,
+      })
+    } else if (res.cvcrmStatus === 'disabled') {
+      setNotice({
+        kind: 'success',
+        text: `Termo de finalização do protocolo #${ticket.protocol} salvo no ATech (envio automático ao CVCRM desativado).`,
       })
     } else if (res.photosCvcrmStatus === 'sent' && (res.photosSentCount ?? 0) > 0) {
       setNotice({

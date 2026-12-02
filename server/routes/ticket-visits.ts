@@ -464,12 +464,12 @@ router.post('/:ticketId/visits/:visitId/finalize', async (req, res, next) => {
     let reportSentAt: Date | null = null
     let cvcrmAuditMetadata: Record<string, unknown> = {}
 
-    if (syncSettings.enabled) {
-      let declReceipt: Record<string, unknown> | null = null
-      let reportReceipt: Record<string, unknown> | null = null
-      const declMessage = `Prezado(a) cliente,\nSegue Declaração de Visita Técnica realizada em ${visitDateBr}`
-      const reportMessage = `Segue relatório de vistoria e fotos da visita realizada em ${visitDateBr}`
+    let declReceipt: Record<string, unknown> = { status: 'disabled' }
+    let reportReceipt: Record<string, unknown> = { status: 'disabled' }
+    const declMessage = `Prezado(a) cliente,\nSegue Declaração de Visita Técnica realizada em ${visitDateBr}`
+    const reportMessage = `Segue relatório de vistoria e fotos da visita realizada em ${visitDateBr}`
 
+    if (syncSettings.declarationEnabled) {
       try {
         const receipt = await sendCvcrmVisitDocumentComment({
           ticketId: ticketId.data,
@@ -496,7 +496,9 @@ router.post('/:ticketId/visits/:visitId/finalize', async (req, res, next) => {
           },
         }
       }
+    }
 
+    if (syncSettings.reportEnabled) {
       try {
         const receipt = await sendCvcrmVisitDocumentComment({
           ticketId: ticketId.data,
@@ -523,21 +525,15 @@ router.post('/:ticketId/visits/:visitId/finalize', async (req, res, next) => {
           },
         }
       }
-      cvcrmAuditMetadata = {
-        ticketId: ticketId.data,
-        protocol,
-        autoSyncEnabled: true,
-        declarationAT001: declReceipt,
-        reportAT002: reportReceipt,
-      }
-    } else {
-      cvcrmAuditMetadata = {
-        ticketId: ticketId.data,
-        protocol,
-        autoSyncEnabled: false,
-        declarationAT001: { status: 'skipped' },
-        reportAT002: { status: 'skipped' },
-      }
+    }
+
+    cvcrmAuditMetadata = {
+      ticketId: ticketId.data,
+      protocol,
+      declarationEnabled: syncSettings.declarationEnabled,
+      reportEnabled: syncSettings.reportEnabled,
+      declarationAT001: declReceipt,
+      reportAT002: reportReceipt,
     }
 
     const finalSynced = await pool.query(

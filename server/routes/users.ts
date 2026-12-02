@@ -217,33 +217,112 @@ router.get('/audit-logs', async (_req, res, next) => {
       }
     }
 
-    res.json({
-      logs: rows.map((row) => {
-        let meta = row.metadata
-        if (typeof meta === 'string') {
-          try {
-            meta = JSON.parse(meta)
-          } catch {
-            meta = { raw: meta }
-          }
+    const loggedTermIds = new Set(
+      rows.filter((r) => r.action === 'completion_term_sent_cvcrm').map((r) => String(r.resource_id)),
+    )
+
+    // Incluir termos de finalização antigos (salvos antes do log de auditoria dedicado) com JSON de envio reconstruído
+    const [legacyTermsRes, syncSettingsForTerms] = await Promise.all([
+      pool.query<{
+        id: string
+        ticket_id: string
+        protocol: string
+        file_name: string
+        file_size: number
+        uploaded_by: number | null
+        uploaded_by_name: string
+        created_at: Date
+      }>(
+        `SELECT a.id::text, a.ticket_id::text, t.protocol, a.file_name, a.file_size,
+                a.uploaded_by, COALESCE(u.display_name, 'Sistema') AS uploaded_by_name, a.created_at
+         FROM ticket_attachments a
+         JOIN tickets t ON t.source_id = a.ticket_id
+         LEFT JOIN users u ON u.id = a.uploaded_by
+         WHERE a.file_name LIKE 'termo-finalizacao-%' AND a.content_type = 'application/pdf'
+         ORDER BY a.created_at DESC, a.id DESC
+         LIMIT 50`,
+      ),
+      getCvcrmVisitSyncSettings(),
+    ])
+
+    const termEndpoint = env.CVCRM_SUBDOMAIN
+      ? `https://${env.CVCRM_SUBDOMAIN}.cvcrm.com.br/api/v1/relacionamento/atendimentos/mensagem-atendimento`
+      : '/api/v1/relacionamento/atendimentos/mensagem-atendimento'
+
+    const baseLogs = rows.map((row) => {
+      let meta = row.metadata
+      if (typeof meta === 'string') {
+        try {
+          meta = JSON.parse(meta)
+        } catch {
+          meta = { raw: meta }
         }
-        const isEmptyMeta = !meta || (typeof meta === 'object' && Object.keys(meta).length === 0)
-        const finalMeta = isEmptyMeta && row.action === 'ticket_visit_finalized'
-          ? (reconstructedVisitMeta.get(row.resource_id) ?? {})
-          : (meta ?? {})
-        return {
-          id: row.id,
-          actorUserId: row.actor_user_id,
-          actorName: row.actor_name,
-          action: row.action,
-          resourceType: row.resource_type,
-          resourceId: row.resource_id,
-          summary: row.summary,
-          metadata: finalMeta,
-          createdAt: row.created_at.toISOString(),
-        }
-      }),
+      }
+      const isEmptyMeta = !meta || (typeof meta === 'object' && Object.keys(meta).length === 0)
+      const finalMeta = isEmptyMeta && row.action === 'ticket_visit_finalized'
+        ? (reconstructedVisitMeta.get(row.resource_id) ?? {})
+        : (meta ?? {})
+      return {
+        id: row.id,
+        actorUserId: row.actor_user_id,
+        actorName: row.actor_name,
+        action: row.action,
+        resourceType: row.resource_type,
+        resourceId: row.resource_id,
+        summary: row.summary,
+        metadata: finalMeta,
+        createdAt: row.created_at.toISOString(),
+      }
     })
+
+    const legacyTermLogs = legacyTermsRes.rows
+      .filter((t) => !loggedTermIds.has(t.id))
+      .map((t) => {
+        const signedDateBr = new Intl.DateTimeFormat('pt-BR', {
+          day: '2-digit',
+          month: '2-digit',
+          year: 'numeric',
+        }).format(t.created_at)
+        return {
+          id: `legacy-term-${t.id}`,
+          actorUserId: t.uploaded_by,
+          actorName: t.uploaded_by_name,
+          action: 'completion_term_sent_cvcrm',
+          resourceType: 'completion_term',
+          resourceId: t.id,
+          summary: `Termo de finalização do chamado #${t.protocol} (AT003 · histórico anterior).`,
+          metadata: {
+            reconstructedFromLegacyTerm: true,
+            ticketId: Number(t.ticket_id),
+            protocol: t.protocol,
+            fileName: t.file_name,
+            signedDateBr,
+            completionTermAT003: {
+              endpoint: termEndpoint,
+              payload: {
+                idatendimento: Number(t.ticket_id),
+                mensagem: `Segue o termo de finalização assinado em ${signedDateBr}.`,
+                cliente_visualiza: syncSettingsForTerms.completionTermVisibility === 'public' ? 'S' : 'N',
+                arquivos: [
+                  {
+                    nome: t.file_name,
+                    tamanho_bytes: String(t.file_size),
+                    tipo: 'application/pdf',
+                    base64: `<base64 omitido (${t.file_size} bytes)>`,
+                  },
+                ],
+              },
+            },
+          },
+          createdAt: t.created_at.toISOString(),
+        }
+      })
+
+    const combinedLogs = [...baseLogs, ...legacyTermLogs]
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+      .slice(0, 180)
+
+    res.json({ logs: combinedLogs })
   } catch (error) {
     next(error)
   }

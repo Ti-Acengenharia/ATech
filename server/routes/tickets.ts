@@ -5,6 +5,7 @@ import { APP_TIMEZONE, env } from '../config.js'
 import { pool, safeRollback } from '../db.js'
 import { decryptPersonalData, fingerprintPhoneQuery, isPersonalDataEncryptionConfigured } from '../services/personal-data.js'
 import { recordTicketActivity } from '../services/ticket-activity.js'
+import { recordAuditLog } from '../services/audit-log.js'
 import { evaluateTicketWarranty } from '../services/warranties.js'
 import { broadcastSyncEvent } from '../services/sync-events.js'
 import { validateBinaryFileSignature } from '../services/file-validation.js'
@@ -1797,30 +1798,69 @@ router.post('/:id/completion-terms', async (req, res, next) => {
     year: 'numeric',
   }).format(new Date())
 
-  let cvcrmStatus: 'sent' | 'error' = 'sent'
+  let cvcrmStatus: 'sent' | 'disabled' | 'error' = 'disabled'
   let cvcrmError: string | null = null
-  try {
-    const syncSettings = await getCvcrmVisitSyncSettings()
-    const isPublic = syncSettings.completionTermVisibility === 'public'
-    await sendCvcrmVisitDocumentComment({
-      ticketId: ticketId.data,
-      protocol: rawProtocol,
-      message: `Segue o termo de finalização assinado em ${signedDateBr}.`,
-      isPublic,
-      fileName,
-      fileBuffer: content,
-    })
-  } catch (err) {
-    cvcrmStatus = 'error'
-    cvcrmError = err instanceof Error ? err.message : 'Falha ao enviar o termo de finalização ao CVCRM.'
+  let termReceipt: Record<string, unknown> = { status: 'disabled' }
+  const syncSettings = await getCvcrmVisitSyncSettings()
+  const isPublic = syncSettings.completionTermVisibility === 'public'
+  const termMessage = `Segue o termo de finalização assinado em ${signedDateBr}.`
+  if (syncSettings.completionTermEnabled) {
+    try {
+      const receipt = await sendCvcrmVisitDocumentComment({
+        ticketId: ticketId.data,
+        protocol: rawProtocol,
+        message: termMessage,
+        isPublic,
+        fileName,
+        fileBuffer: content,
+      })
+      cvcrmStatus = 'sent'
+      termReceipt = { ...receipt, status: 'sent' }
+    } catch (err) {
+      cvcrmStatus = 'error'
+      cvcrmError = err instanceof Error ? err.message : 'Falha ao enviar o termo de finalização ao CVCRM.'
+      termReceipt = {
+        status: 'error',
+        error: cvcrmError,
+        payload: {
+          idatendimento: Number(ticketId.data),
+          mensagem: termMessage,
+          cliente_visualiza: isPublic ? 'S' : 'N',
+          arquivos: [{ nome: fileName, tamanho_bytes: String(content.length), tipo: 'application/pdf', base64: `<base64 omitido (${content.length} bytes)>` }],
+        },
+      }
+    }
   }
 
-  // Enviar segundo comentário ao CVCRM com todas as fotos de execução/finalização em ordem cronológica
-  const photosDispatch = await sendExecutionPhotosCommentToCvcrm({
-    ticketId: ticketId.data,
-    protocol: rawProtocol,
+  // Enviar segundo comentário ao CVCRM com todas as fotos de execução/finalização em ordem cronológica (se habilitado)
+  const photosDispatch = syncSettings.executionPhotosEnabled
+    ? await sendExecutionPhotosCommentToCvcrm({
+        ticketId: ticketId.data,
+        protocol: rawProtocol,
+        actorUserId: req.session.user!.id,
+        signedDateBr,
+      })
+    : { status: 'disabled' as const, count: 0, error: null, receipt: { status: 'disabled' } }
+
+  await recordAuditLog({
     actorUserId: req.session.user!.id,
-    signedDateBr,
+    actorName: req.session.user!.displayName,
+    action: 'completion_term_sent_cvcrm',
+    resourceType: 'completion_term',
+    resourceId: String(savedId),
+    summary: `Termo de finalização do chamado #${rawProtocol} (AT003: ${cvcrmStatus}${photosDispatch.count > 0 ? `, Fotos: ${photosDispatch.status} (${photosDispatch.count})` : ''}).`,
+    metadata: {
+      ticketId: Number(ticketId.data),
+      protocol: rawProtocol,
+      fileName,
+      signedDateBr,
+      completionTermAT003: termReceipt,
+      executionPhotos: photosDispatch.receipt ?? {
+        status: photosDispatch.status,
+        count: photosDispatch.count,
+        error: photosDispatch.error,
+      },
+    },
   })
 
   void notifySignedTermByEmail({
@@ -1851,7 +1891,7 @@ async function sendExecutionPhotosCommentToCvcrm(params: {
   actorUserId: number
   visibilityOverride?: 'private' | 'public'
   signedDateBr?: string
-}): Promise<{ status: 'sent' | 'skipped' | 'error'; count: number; error: string | null }> {
+}): Promise<{ status: 'sent' | 'skipped' | 'error'; count: number; error: string | null; receipt?: Record<string, unknown> }> {
   try {
     const photosRes = await pool.query<{
       id: string
@@ -1878,7 +1918,7 @@ async function sendExecutionPhotosCommentToCvcrm(params: {
       year: 'numeric',
     }).format(new Date())
 
-    await sendCvcrmAttachmentsComment({
+    const photosReceipt = await sendCvcrmAttachmentsComment({
       ticketId: params.ticketId,
       protocol: params.protocol,
       message: `Registro fotográfico de execução e finalização do chamado (${photosRes.rows.length} foto(s)) enviado em ${dateBr}.`,
@@ -1911,7 +1951,7 @@ async function sendExecutionPhotosCommentToCvcrm(params: {
     }
 
     void broadcastSyncEvent({ scope: 'tickets', action: 'execution-photos', entityId: params.ticketId })
-    return { status: 'sent', count: photosRes.rows.length, error: null }
+    return { status: 'sent', count: photosRes.rows.length, error: null, receipt: { ...photosReceipt, status: 'sent', count: photosRes.rows.length } }
   } catch (err) {
     return {
       status: 'error',

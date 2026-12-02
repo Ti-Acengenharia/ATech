@@ -7,6 +7,10 @@ type VisitDocumentVisibility = 'private' | 'public'
 
 interface CvcrmVisitSyncSettingsData {
   enabled: boolean
+  declarationEnabled: boolean
+  reportEnabled: boolean
+  completionTermEnabled: boolean
+  executionPhotosEnabled: boolean
   declarationVisibility: VisitDocumentVisibility
   reportVisibility: VisitDocumentVisibility
   completionTermVisibility: VisitDocumentVisibility
@@ -25,12 +29,24 @@ export default function CvcrmVisitSyncSettings() {
       try {
         setLoading(true)
         const res = await apiRequest<CvcrmVisitSyncSettingsData>('/api/settings/cvcrm-visit-sync')
-        if (active) setData(res)
+        if (active) {
+          setData({
+            enabled: Boolean(res.enabled),
+            declarationEnabled: res.declarationEnabled ?? Boolean(res.enabled),
+            reportEnabled: res.reportEnabled ?? Boolean(res.enabled),
+            completionTermEnabled: res.completionTermEnabled ?? true,
+            executionPhotosEnabled: res.executionPhotosEnabled ?? true,
+            declarationVisibility: res.declarationVisibility ?? 'private',
+            reportVisibility: res.reportVisibility ?? 'private',
+            completionTermVisibility: res.completionTermVisibility ?? 'private',
+            executionPhotosVisibility: res.executionPhotosVisibility ?? 'private',
+          })
+        }
       } catch (err) {
         if (active) {
           setFeedback({
             kind: 'error',
-            text: err instanceof Error ? err.message : 'Erro ao carregar configuração de visitas CVCRM.',
+            text: err instanceof Error ? err.message : 'Erro ao carregar configuração de documentos CVCRM.',
           })
         }
       } finally {
@@ -56,10 +72,14 @@ export default function CvcrmVisitSyncSettings() {
       )
       setData({
         enabled: updated.enabled,
+        declarationEnabled: updated.declarationEnabled,
+        reportEnabled: updated.reportEnabled,
+        completionTermEnabled: updated.completionTermEnabled,
+        executionPhotosEnabled: updated.executionPhotosEnabled,
         declarationVisibility: updated.declarationVisibility,
         reportVisibility: updated.reportVisibility,
-        completionTermVisibility: updated.completionTermVisibility ?? 'private',
-        executionPhotosVisibility: updated.executionPhotosVisibility ?? 'private',
+        completionTermVisibility: updated.completionTermVisibility,
+        executionPhotosVisibility: updated.executionPhotosVisibility,
       })
       setFeedback({ kind: 'success', text: successMessage })
     } catch (err) {
@@ -74,6 +94,45 @@ export default function CvcrmVisitSyncSettings() {
 
   if (loading || !data) return null
 
+  const items: Array<{
+    key: 'declaration' | 'report' | 'completionTerm' | 'executionPhotos'
+    title: string
+    subtitle: string
+    enabledKey: 'declarationEnabled' | 'reportEnabled' | 'completionTermEnabled' | 'executionPhotosEnabled'
+    visibilityKey: 'declarationVisibility' | 'reportVisibility' | 'completionTermVisibility' | 'executionPhotosVisibility'
+  }> = [
+    {
+      key: 'declaration',
+      title: 'Declaração de Visita Técnica (AT001)',
+      subtitle: 'Enviada ao finalizar o Cadastro de Visita.',
+      enabledKey: 'declarationEnabled',
+      visibilityKey: 'declarationVisibility',
+    },
+    {
+      key: 'report',
+      title: 'Relatório de Vistoria (AT002)',
+      subtitle: 'PDF com fotos e checklist da visita técnica.',
+      enabledKey: 'reportEnabled',
+      visibilityKey: 'reportVisibility',
+    },
+    {
+      key: 'completionTerm',
+      title: 'Termo de Finalização (AT003)',
+      subtitle: 'Enviado automaticamente quando o cliente assina o termo.',
+      enabledKey: 'completionTermEnabled',
+      visibilityKey: 'completionTermVisibility',
+    },
+    {
+      key: 'executionPhotos',
+      title: 'Fotos de Execução / Finalização',
+      subtitle: 'Comentário separado com fotos em ordem cronológica ao assinar o AT003.',
+      enabledKey: 'executionPhotosEnabled',
+      visibilityKey: 'executionPhotosVisibility',
+    },
+  ]
+
+  const activeCount = items.filter((item) => data[item.enabledKey]).length
+
   return (
     <section className="cvcrm-prog-sync-settings-card" aria-labelledby="cvcrm-visit-sync-heading">
       <div className="cvcrm-prog-sync-header">
@@ -84,13 +143,12 @@ export default function CvcrmVisitSyncSettings() {
           <div>
             <div className="cvcrm-prog-sync-title-badges">
               <h3 id="cvcrm-visit-sync-heading">Envio de Termos e Documentos no CVCRM</h3>
-              <span className={`cvcrm-prog-sync-badge ${data.enabled ? 'is-auto-on' : 'is-auto-off'}`}>
-                {data.enabled ? 'Envio Automático Ativo' : 'Envio Automático Pausado'}
+              <span className={`cvcrm-prog-sync-badge ${activeCount > 0 ? 'is-auto-on' : 'is-auto-off'}`}>
+                {activeCount > 0 ? `${activeCount} de ${items.length} ativa(s)` : 'Todas desativadas'}
               </span>
             </div>
             <p>
-              Controla o envio e a visibilidade da Declaração de Visita Técnica (AT001), do Relatório de Vistoria (AT002)
-              e do Relatório de Finalização da Revisão (AT003) no Construtor de Vendas.
+              Ative ou desative individualmente o envio automático ao Construtor de Vendas e defina a visibilidade (Privado ou Público) para cada documento.
             </p>
           </div>
         </div>
@@ -106,122 +164,82 @@ export default function CvcrmVisitSyncSettings() {
         </div>
       )}
 
-      <div className="cvcrm-prog-sync-controls-grid">
-        <div className={`cvcrm-prog-sync-toggle-box ${data.enabled ? 'is-enabled' : 'is-disabled'}`}>
-          <div className="cvcrm-prog-sync-toggle-info">
-            <div className="cvcrm-prog-sync-toggle-icon">
-              <Power size={18} />
-            </div>
-            <div>
-              <strong>Envio Automático de Visitas</strong>
-              <p>
-                {data.enabled
-                  ? 'Ao finalizar o Cadastro de Visita, o sistema enviará automaticamente os 2 PDFs em comentários separados no chamado correspondente no CVCRM.'
-                  : 'O envio automático está desativado. Os PDFs serão salvos apenas no ATech, podendo ser enviados manualmente depois.'}
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            className={`cvcrm-prog-sync-toggle-btn ${data.enabled ? 'is-on' : 'is-off'}`}
-            disabled={saving}
-            onClick={() =>
-              void saveSettings(
-                { ...data, enabled: !data.enabled },
-                !data.enabled
-                  ? 'Envio automático de visitas ao CVCRM ativado.'
-                  : 'Envio automático de visitas ao CVCRM desativado.',
-              )
-            }
-          >
-            <Power size={14} />
-            {data.enabled ? 'Desativar Envio' : 'Ativar Envio'}
-          </button>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginTop: '12px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: '#1e293b', fontSize: '12.5px', fontWeight: 700 }}>
+          <Shield size={15} />
+          <span>Controle Individual por Integração Direta</span>
         </div>
 
-        <div className="cvcrm-prog-sync-time-box" style={{ flexDirection: 'column', alignItems: 'stretch', gap: '10px' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: '#1e293b', fontSize: '12.5px', fontWeight: 700 }}>
-            <Shield size={15} />
-            <span>Visibilidade dos Comentários no CVCRM</span>
-          </div>
-
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: '10px' }}>
-            <label className="ticket-form-field" style={{ margin: 0 }}>
-              <span>Declaração de Visita (AT001)</span>
-              <select
-                value={data.declarationVisibility}
-                disabled={saving}
-                onChange={(e) =>
-                  setData((prev) =>
-                    prev ? { ...prev, declarationVisibility: e.target.value === 'public' ? 'public' : 'private' } : prev,
-                  )
-                }
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '10px' }}>
+          {items.map((item) => {
+            const isEnabled = data[item.enabledKey]
+            const visibility = data[item.visibilityKey]
+            return (
+              <div
+                key={item.key}
+                style={{
+                  border: `1px solid ${isEnabled ? '#bfdbfe' : '#e2e8f0'}`,
+                  background: isEnabled ? '#f8fbff' : '#f8fafc',
+                  borderRadius: '10px',
+                  padding: '12px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '10px',
+                }}
               >
-                <option value="private">Privado (Interno)</option>
-                <option value="public">Público (Cliente vê)</option>
-              </select>
-            </label>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '8px' }}>
+                  <div>
+                    <strong style={{ fontSize: '0.84rem', color: '#0f2742', display: 'block' }}>{item.title}</strong>
+                    <small style={{ fontSize: '0.73rem', color: '#64748b', lineHeight: 1.35, display: 'block', marginTop: '2px' }}>
+                      {item.subtitle}
+                    </small>
+                  </div>
+                  <button
+                    type="button"
+                    className={`cvcrm-prog-sync-toggle-btn ${isEnabled ? 'is-on' : 'is-off'}`}
+                    style={{ minHeight: '28px', padding: '4px 10px', fontSize: '11.5px', flexShrink: 0 }}
+                    disabled={saving}
+                    onClick={() =>
+                      setData((prev) => (prev ? { ...prev, [item.enabledKey]: !prev[item.enabledKey] } : prev))
+                    }
+                  >
+                    <Power size={12} />
+                    {isEnabled ? 'Ativo' : 'Desativado'}
+                  </button>
+                </div>
 
-            <label className="ticket-form-field" style={{ margin: 0 }}>
-              <span>Relatório de Vistoria (AT002)</span>
-              <select
-                value={data.reportVisibility}
-                disabled={saving}
-                onChange={(e) =>
-                  setData((prev) =>
-                    prev ? { ...prev, reportVisibility: e.target.value === 'public' ? 'public' : 'private' } : prev,
-                  )
-                }
-              >
-                <option value="private">Privado (Interno)</option>
-                <option value="public">Público (Cliente vê)</option>
-              </select>
-            </label>
+                <label className="ticket-form-field" style={{ margin: 0, opacity: isEnabled ? 1 : 0.6 }}>
+                  <span style={{ fontSize: '11.5px' }}>Visibilidade no CVCRM</span>
+                  <select
+                    value={visibility}
+                    disabled={saving || !isEnabled}
+                    onChange={(e) =>
+                      setData((prev) =>
+                        prev
+                          ? { ...prev, [item.visibilityKey]: e.target.value === 'public' ? 'public' : 'private' }
+                          : prev,
+                      )
+                    }
+                  >
+                    <option value="private">Privado (Interno)</option>
+                    <option value="public">Público (Cliente vê)</option>
+                  </select>
+                </label>
+              </div>
+            )
+          })}
+        </div>
 
-            <label className="ticket-form-field" style={{ margin: 0 }}>
-              <span>Termo de Finalização (AT003)</span>
-              <select
-                value={data.completionTermVisibility ?? 'private'}
-                disabled={saving}
-                onChange={(e) =>
-                  setData((prev) =>
-                    prev ? { ...prev, completionTermVisibility: e.target.value === 'public' ? 'public' : 'private' } : prev,
-                  )
-                }
-              >
-                <option value="private">Privado (Interno)</option>
-                <option value="public">Público (Cliente vê)</option>
-              </select>
-            </label>
-
-            <label className="ticket-form-field" style={{ margin: 0 }}>
-              <span>Fotos de Execução / Finalização</span>
-              <select
-                value={data.executionPhotosVisibility ?? 'private'}
-                disabled={saving}
-                onChange={(e) =>
-                  setData((prev) =>
-                    prev ? { ...prev, executionPhotosVisibility: e.target.value === 'public' ? 'public' : 'private' } : prev,
-                  )
-                }
-              >
-                <option value="private">Privado (Interno)</option>
-                <option value="public">Público (Cliente vê)</option>
-              </select>
-            </label>
-          </div>
-
-          <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-            <button
-              type="button"
-              className="primary-button"
-              style={{ minHeight: '34px', fontSize: '12px' }}
-              disabled={saving}
-              onClick={() => void saveSettings(data, 'Visibilidade dos documentos no CVCRM salva com sucesso.')}
-            >
-              <Save size={14} /> {saving ? 'Salvando...' : 'Salvar visibilidade'}
-            </button>
-          </div>
+        <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '4px' }}>
+          <button
+            type="button"
+            className="primary-button"
+            style={{ minHeight: '36px', fontSize: '12.5px' }}
+            disabled={saving}
+            onClick={() => void saveSettings(data, 'Configurações de envio de documentos ao CVCRM salvas com sucesso.')}
+          >
+            <Save size={14} /> {saving ? 'Salvando...' : 'Salvar configurações'}
+          </button>
         </div>
       </div>
     </section>
