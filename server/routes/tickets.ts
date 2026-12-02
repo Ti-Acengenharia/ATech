@@ -9,7 +9,8 @@ import { evaluateTicketWarranty } from '../services/warranties.js'
 import { broadcastSyncEvent } from '../services/sync-events.js'
 import { validateBinaryFileSignature } from '../services/file-validation.js'
 import { createUnifiedTicketTask, syncPersonalActivityFromSource } from '../services/unified-tasks.js'
-import { getCvcrmVisitSyncSettings, sendCvcrmVisitDocumentComment } from '../services/cvcrm-visit-sync.js'
+import { getCvcrmVisitSyncSettings, sendCvcrmAttachmentsComment, sendCvcrmVisitDocumentComment } from '../services/cvcrm-visit-sync.js'
+import { notifySignedTermByEmail, notifyUsersByEmail } from '../services/email-notifications.js'
 import {
   fetchAndImportCvcrmTicketByProtocol,
   fetchCvcrmTicketByProtocol,
@@ -1405,6 +1406,13 @@ router.get('/:id/attachments', async (req, res, next) => {
        FROM ticket_attachments a
        LEFT JOIN users u ON u.id = a.uploaded_by
        WHERE a.ticket_id = $1
+         AND NOT (a.file_name LIKE 'termo-finalizacao-%' AND a.content_type = 'application/pdf')
+         AND NOT EXISTS (
+           SELECT 1
+           FROM ticket_visits v
+           WHERE v.ticket_id = a.ticket_id
+             AND (v.declaration_attachment_id = a.id OR v.report_attachment_id = a.id)
+         )
        ORDER BY a.created_at, a.id`,
       [ticketId.data],
     )
@@ -1667,7 +1675,20 @@ router.get('/:id/completion-terms/draft', async (req, res, next) => {
   }
 })
 
+async function hasCompletionTermPermission(userId: number, role: string): Promise<boolean> {
+  if (role === 'admin') return true
+  const res = await pool.query<{ allowed: boolean }>(
+    `SELECT COALESCE(can_create_completion_terms, FALSE) AS allowed FROM users WHERE id = $1 AND status = 'active'`,
+    [userId],
+  )
+  return Boolean(res.rows[0]?.allowed)
+}
+
 router.put('/:id/completion-terms/draft', async (req, res, next) => {
+  if (!(await hasCompletionTermPermission(req.session.user!.id, req.session.user!.role))) {
+    res.status(403).json({ error: 'Você não tem permissão para emitir ou editar Termos de Finalização.' })
+    return
+  }
   const ticketId = ticketIdSchema.safeParse(req.params.id)
   const parsed = z.object({
     serviceStartDate: z.string().max(20).default(''),
@@ -1703,6 +1724,10 @@ router.put('/:id/completion-terms/draft', async (req, res, next) => {
 })
 
 router.post('/:id/completion-terms', async (req, res, next) => {
+  if (!(await hasCompletionTermPermission(req.session.user!.id, req.session.user!.role))) {
+    res.status(403).json({ error: 'Você não tem permissão para emitir ou assinar Termos de Finalização.' })
+    return
+  }
   const ticketId = ticketIdSchema.safeParse(req.params.id)
   const parsed = z.object({
     contentBase64: z.string().min(8).max(7_000_000),
@@ -1790,7 +1815,321 @@ router.post('/:id/completion-terms', async (req, res, next) => {
     cvcrmError = err instanceof Error ? err.message : 'Falha ao enviar o termo de finalização ao CVCRM.'
   }
 
-  res.status(201).json({ id: savedId, fileName, cvcrmStatus, cvcrmError })
+  // Enviar segundo comentário ao CVCRM com todas as fotos de execução/finalização em ordem cronológica
+  const photosDispatch = await sendExecutionPhotosCommentToCvcrm({
+    ticketId: ticketId.data,
+    protocol: rawProtocol,
+    actorUserId: req.session.user!.id,
+    signedDateBr,
+  })
+
+  void notifySignedTermByEmail({
+    ticketId: ticketId.data,
+    protocol: rawProtocol,
+    termType: 'completion',
+    signedDateBr,
+    actorName: req.session.user!.displayName,
+    appUrl: typeof req.headers.origin === 'string' ? req.headers.origin : undefined,
+  })
+
+  res.status(201).json({
+    id: savedId,
+    fileName,
+    cvcrmStatus,
+    cvcrmError,
+    photosCvcrmStatus: photosDispatch.status,
+    photosSentCount: photosDispatch.count,
+    photosCvcrmError: photosDispatch.error,
+  })
+})
+
+const allowedExecutionPhotoTypes = ['image/jpeg', 'image/png', 'image/webp'] as const
+
+async function sendExecutionPhotosCommentToCvcrm(params: {
+  ticketId: number
+  protocol: string
+  actorUserId: number
+  visibilityOverride?: 'private' | 'public'
+  signedDateBr?: string
+}): Promise<{ status: 'sent' | 'skipped' | 'error'; count: number; error: string | null }> {
+  try {
+    const photosRes = await pool.query<{
+      id: string
+      file_name: string
+      content_type: string
+      content: Buffer
+    }>(
+      `SELECT id::text, file_name, content_type, content
+       FROM ticket_execution_photos
+       WHERE ticket_id = $1
+       ORDER BY created_at ASC, id ASC`,
+      [params.ticketId],
+    )
+    if (!photosRes.rows.length) {
+      return { status: 'skipped', count: 0, error: null }
+    }
+
+    const syncSettings = await getCvcrmVisitSyncSettings()
+    const visibility = params.visibilityOverride ?? syncSettings.executionPhotosVisibility ?? 'private'
+    const dateBr = params.signedDateBr ?? new Intl.DateTimeFormat('pt-BR', {
+      timeZone: APP_TIMEZONE,
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+    }).format(new Date())
+
+    await sendCvcrmAttachmentsComment({
+      ticketId: params.ticketId,
+      protocol: params.protocol,
+      message: `Registro fotográfico de execução e finalização do chamado (${photosRes.rows.length} foto(s)) enviado em ${dateBr}.`,
+      isPublic: visibility === 'public',
+      files: photosRes.rows.map((p) => ({
+        fileName: p.file_name,
+        contentType: p.content_type,
+        fileBuffer: p.content,
+      })),
+    })
+
+    const photoIds = photosRes.rows.map((p) => Number(p.id))
+    await pool.query(
+      `UPDATE ticket_execution_photos SET cvcrm_sent_at = now() WHERE id = ANY($1::bigint[])`,
+      [photoIds],
+    )
+
+    const actClient = await pool.connect()
+    try {
+      await recordTicketActivity(
+        actClient,
+        params.ticketId,
+        params.actorUserId,
+        'execution_photos_sent_cvcrm',
+        `Enviou ${photosRes.rows.length} foto(s) de execução/finalização ao CVCRM (${visibility === 'public' ? 'Público' : 'Privado/Interno'}).`,
+        { count: photosRes.rows.length, visibility },
+      )
+    } finally {
+      actClient.release()
+    }
+
+    void broadcastSyncEvent({ scope: 'tickets', action: 'execution-photos', entityId: params.ticketId })
+    return { status: 'sent', count: photosRes.rows.length, error: null }
+  } catch (err) {
+    return {
+      status: 'error',
+      count: 0,
+      error: err instanceof Error ? err.message : 'Falha ao enviar fotos de execução ao CVCRM.',
+    }
+  }
+}
+
+router.get('/:id/execution-photos', async (req, res, next) => {
+  const ticketId = ticketIdSchema.safeParse(req.params.id)
+  if (!ticketId.success) {
+    res.status(400).json({ error: 'Identificador inválido.' })
+    return
+  }
+  try {
+    const [photosRes, syncSettings] = await Promise.all([
+      pool.query<{
+        id: string
+        file_name: string
+        content_type: string
+        file_size: number
+        caption: string
+        uploaded_by: string | null
+        uploaded_by_name: string
+        cvcrm_sent_at: string | null
+        created_at: string
+      }>(
+        `SELECT p.id::text, p.file_name, p.content_type, p.file_size, p.caption,
+                p.uploaded_by::text, COALESCE(u.display_name, '') AS uploaded_by_name,
+                p.cvcrm_sent_at::text, p.created_at::text
+         FROM ticket_execution_photos p
+         LEFT JOIN users u ON u.id = p.uploaded_by
+         WHERE p.ticket_id = $1
+         ORDER BY p.created_at ASC, p.id ASC`,
+        [ticketId.data],
+      ),
+      getCvcrmVisitSyncSettings(),
+    ])
+    res.json({
+      defaultVisibility: syncSettings.executionPhotosVisibility ?? 'private',
+      photos: photosRes.rows.map((row) => ({
+        id: row.id,
+        fileName: row.file_name,
+        contentType: row.content_type,
+        fileSize: row.file_size,
+        caption: row.caption,
+        uploadedBy: row.uploaded_by,
+        uploadedByName: row.uploaded_by_name,
+        cvcrmSentAt: row.cvcrm_sent_at,
+        createdAt: row.created_at,
+      })),
+    })
+  } catch (error) {
+    next(error)
+  }
+})
+
+router.post('/:id/execution-photos', async (req, res, next) => {
+  const ticketId = ticketIdSchema.safeParse(req.params.id)
+  const parsed = z.object({
+    photos: z.array(z.object({
+      fileName: z.string().trim().min(1).max(255),
+      contentType: z.string().trim().min(1).max(120),
+      contentBase64: z.string().min(4).max(9_000_000),
+      caption: z.string().trim().max(300).optional().default(''),
+    })).min(1).max(15),
+  }).safeParse(req.body)
+
+  if (!ticketId.success || !parsed.success) {
+    res.status(400).json({ error: parsed.success ? 'Identificador inválido.' : 'Envie entre 1 e 15 fotos válidas (JPEG, PNG ou WebP).' })
+    return
+  }
+
+  const validated: Array<{ safeName: string; contentType: string; content: Buffer; caption: string }> = []
+  for (const item of parsed.data.photos) {
+    const safeName = item.fileName.replace(/[^\p{L}\p{N}._ ()-]/gu, '_')
+    const contentType = item.contentType.toLowerCase()
+    const content = Buffer.from(item.contentBase64, 'base64')
+    const sig = validateBinaryFileSignature(content, contentType, allowedExecutionPhotoTypes)
+    if (!safeName || !sig.valid || !content.length || content.length > 6 * 1024 * 1024) {
+      res.status(400).json({ error: `Foto inválida (${item.fileName}). Envie imagens JPEG, PNG ou WebP de até 6 MiB.` })
+      return
+    }
+    validated.push({ safeName, contentType, content, caption: item.caption || '' })
+  }
+
+  const client = await pool.connect()
+  try {
+    await client.query('BEGIN')
+    const exists = await client.query('SELECT 1 FROM tickets WHERE source_id = $1 AND source_active = TRUE', [ticketId.data])
+    if (!exists.rowCount) {
+      await client.query('ROLLBACK')
+      res.status(404).json({ error: 'Chamado ativo não encontrado.' })
+      return
+    }
+    const insertedIds: string[] = []
+    for (const file of validated) {
+      const ins = await client.query<{ id: string }>(
+        `INSERT INTO ticket_execution_photos (ticket_id, file_name, content_type, file_size, content, caption, uploaded_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
+         RETURNING id::text`,
+        [ticketId.data, file.safeName, file.contentType, file.content.length, file.content, file.caption, req.session.user!.id],
+      )
+      insertedIds.push(ins.rows[0].id)
+    }
+    await recordTicketActivity(
+      client,
+      ticketId.data,
+      req.session.user!.id,
+      'execution_photos_added',
+      `Adicionou ${validated.length} foto(s) de execução/finalização.`,
+      { count: validated.length },
+    )
+    await client.query('COMMIT')
+    void broadcastSyncEvent({ scope: 'tickets', action: 'execution-photos', entityId: ticketId.data })
+    res.status(201).json({ ids: insertedIds, count: insertedIds.length })
+  } catch (error) {
+    await client.query('ROLLBACK')
+    next(error)
+  } finally {
+    client.release()
+  }
+})
+
+router.get('/:id/execution-photos/:photoId', async (req, res, next) => {
+  const ticketId = ticketIdSchema.safeParse(req.params.id)
+  const photoId = ticketIdSchema.safeParse(req.params.photoId)
+  if (!ticketId.success || !photoId.success) {
+    res.status(400).json({ error: 'Identificador inválido.' })
+    return
+  }
+  try {
+    const result = await pool.query<{ file_name: string; content_type: string; content: Buffer }>(
+      `SELECT file_name, content_type, content FROM ticket_execution_photos WHERE id = $1 AND ticket_id = $2`,
+      [photoId.data, ticketId.data],
+    )
+    const file = result.rows[0]
+    if (!file) {
+      res.status(404).json({ error: 'Foto não encontrada.' })
+      return
+    }
+    const asciiName = file.file_name.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_')
+    const disposition = req.query.download === '1' ? 'attachment' : 'inline'
+    res.setHeader('Content-Type', file.content_type)
+    res.setHeader('Content-Disposition', `${disposition}; filename="${asciiName}"; filename*=UTF-8''${encodeURIComponent(file.file_name)}`)
+    res.setHeader('X-Content-Type-Options', 'nosniff')
+    res.send(file.content)
+  } catch (error) {
+    next(error)
+  }
+})
+
+router.delete('/:id/execution-photos/:photoId', async (req, res, next) => {
+  const ticketId = ticketIdSchema.safeParse(req.params.id)
+  const photoId = ticketIdSchema.safeParse(req.params.photoId)
+  if (!ticketId.success || !photoId.success) {
+    res.status(400).json({ error: 'Identificador inválido.' })
+    return
+  }
+  try {
+    const existing = await pool.query<{ uploaded_by: string | null }>(
+      `SELECT uploaded_by::text FROM ticket_execution_photos WHERE id = $1 AND ticket_id = $2`,
+      [photoId.data, ticketId.data],
+    )
+    if (!existing.rowCount) {
+      res.status(404).json({ error: 'Foto não encontrada.' })
+      return
+    }
+    const ownerId = existing.rows[0].uploaded_by
+    if (req.session.user!.role !== 'admin' && ownerId && ownerId !== String(req.session.user!.id)) {
+      res.status(403).json({ error: 'Sem permissão para excluir esta foto.' })
+      return
+    }
+    await pool.query(`DELETE FROM ticket_execution_photos WHERE id = $1 AND ticket_id = $2`, [photoId.data, ticketId.data])
+    void broadcastSyncEvent({ scope: 'tickets', action: 'execution-photos', entityId: ticketId.data })
+    res.status(204).end()
+  } catch (error) {
+    next(error)
+  }
+})
+
+router.post('/:id/execution-photos/send-cvcrm', async (req, res, next) => {
+  const ticketId = ticketIdSchema.safeParse(req.params.id)
+  const parsed = z.object({
+    visibility: z.enum(['private', 'public']).optional(),
+  }).safeParse(req.body ?? {})
+  if (!ticketId.success || !parsed.success) {
+    res.status(400).json({ error: 'Parâmetros inválidos.' })
+    return
+  }
+  try {
+    const ticketRes = await pool.query<{ protocol: string }>(
+      'SELECT protocol FROM tickets WHERE source_id = $1 AND source_active = TRUE',
+      [ticketId.data],
+    )
+    if (!ticketRes.rowCount) {
+      res.status(404).json({ error: 'Chamado ativo não encontrado.' })
+      return
+    }
+    const dispatch = await sendExecutionPhotosCommentToCvcrm({
+      ticketId: ticketId.data,
+      protocol: ticketRes.rows[0].protocol,
+      actorUserId: req.session.user!.id,
+      visibilityOverride: parsed.data.visibility,
+    })
+    if (dispatch.status === 'skipped') {
+      res.status(400).json({ error: 'Não há fotos de execução cadastradas neste chamado para enviar.' })
+      return
+    }
+    if (dispatch.status === 'error') {
+      res.status(502).json({ error: dispatch.error || 'Falha ao enviar fotos ao CVCRM.' })
+      return
+    }
+    res.json({ sent: true, count: dispatch.count })
+  } catch (error) {
+    next(error)
+  }
 })
 
 router.delete('/:id/completion-terms/:attachmentId', async (req, res, next) => {
@@ -1908,6 +2247,7 @@ router.post('/:id/comments', async (req, res, next) => {
       { commentId: inserted.rows[0].id, mentionCount: mentions.length },
     )
 
+    const replyRecipientIds: string[] = []
     if (parsed.data.parentCommentId) {
       const recipients = await client.query<{ user_id: string }>(
         `SELECT user_id FROM ticket_comment_mentions WHERE comment_id = $1
@@ -1917,6 +2257,7 @@ router.post('/:id/comments', async (req, res, next) => {
       )
       for (const recipient of recipients.rows) {
         if (recipient.user_id === String(req.session.user!.id)) continue
+        replyRecipientIds.push(recipient.user_id)
         await client.query(
           `INSERT INTO user_notifications (user_id, ticket_id, comment_id, kind, message)
            SELECT $1, $2, $3, 'mention_reply', $4
@@ -1930,8 +2271,10 @@ router.post('/:id/comments', async (req, res, next) => {
         )
       }
     }
+    const mentionedUserIds: number[] = []
     for (const mentionId of mentions) {
       if (mentionId === req.session.user!.id) continue
+      mentionedUserIds.push(mentionId)
       await client.query(
         `INSERT INTO user_notifications (user_id, ticket_id, comment_id, kind, message)
          VALUES ($1, $2, $3, 'mention', $4)`,
@@ -1944,6 +2287,27 @@ router.post('/:id/comments', async (req, res, next) => {
       )
     }
     await client.query('COMMIT')
+
+    const allNotifiedIds = [...new Set([...replyRecipientIds, ...mentionedUserIds.map(String)])]
+    if (allNotifiedIds.length > 0) {
+      const originBase = (typeof req.headers.origin === 'string' ? req.headers.origin : env.APP_URL || '').replace(/\/+$/, '')
+      const ticketLink = originBase ? `${originBase}/?page=tickets&ticketId=${encodeURIComponent(ticketId.data)}` : undefined
+      const preview = parsed.data.body.slice(0, 320).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      void notifyUsersByEmail({
+        userIds: allNotifiedIds,
+        preferenceKey: 'ticketMentions',
+        eyebrow: 'MENÇÃO EM CHAMADO · ATECH',
+        subject: `[ATech] Nova menção/resposta no Protocolo #${ticket.rows[0].protocol}`,
+        heading: `${req.session.user!.displayName} mencionou você no Protocolo #${ticket.rows[0].protocol}`,
+        bodyHtml: `
+          <p style="margin-top:0;"><strong>${req.session.user!.displayName}</strong> publicou um comentário no chamado <strong>#${ticket.rows[0].protocol}</strong>:</p>
+          <blockquote style="margin:12px 0;padding:10px 14px;background:#f8fafc;border-left:3px solid #1d4ed8;color:#334155;">${preview}</blockquote>
+        `,
+        ctaLabel: ticketLink ? 'Abrir chamado' : undefined,
+        ctaUrl: ticketLink,
+      })
+    }
+
     res.status(201).json({ id: inserted.rows[0].id })
   } catch (error) {
     await client.query('ROLLBACK')

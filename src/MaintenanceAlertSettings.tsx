@@ -152,9 +152,9 @@ export default function MaintenanceAlertSettings() {
             <BellRing size={20} />
           </div>
           <div className="homepage-filter-title-wrap">
-            <h2 id="maintenance-alert-heading">Alertas por E-mail de Manutenções Preventivas</h2>
+            <h2 id="maintenance-alert-heading">Servidor de E-mail (SMTP) e Alertas de Manutenções</h2>
             <p>
-              Defina com quantos dias de antecedência o ATech deve avisar por e-mail antes da data prevista de cada manutenção (padrão: 30 dias / 1 mês).
+              Configure o servidor SMTP central do ATech (usado para convites de novos usuários, notificações individuais do perfil e alertas de manutenções) e a antecedência dos avisos preventivos (padrão: 30 dias / 1 mês).
             </p>
           </div>
         </div>

@@ -18,6 +18,8 @@ export interface ManagedUser extends SessionUser {
   pageAccess?: string[]
   accessProfiles?: AccessProfileKey[]
   canViewOtherPersonalActivities?: boolean
+  canCreateVisitTerms?: boolean
+  canCreateCompletionTerms?: boolean
   hasPin?: boolean
   hasSignature?: boolean
   isPinLocked?: boolean

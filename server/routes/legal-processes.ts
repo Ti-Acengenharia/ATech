@@ -7,6 +7,7 @@ import { recordAuditLog } from '../services/audit-log.js'
 import { validateBinaryFileSignature } from '../services/file-validation.js'
 import { broadcastSyncEvent } from '../services/sync-events.js'
 import { createUnifiedLegalTask, syncPersonalActivityFromSource } from '../services/unified-tasks.js'
+import { notifyUsersByEmail } from '../services/email-notifications.js'
 
 const router = Router()
 const idSchema = z.coerce.number().int().positive()
@@ -1483,6 +1484,33 @@ router.post('/:id/comments', async (req, res, next) => {
       )
     }
     await client.query('COMMIT')
+
+    const notifyMentionIds = mentionIds.filter((id) => id !== req.session.user!.id)
+    if (notifyMentionIds.length > 0) {
+      const procInfo = await pool.query<{ process_number: string; claimant: string }>(
+        'SELECT process_number, claimant FROM legal_processes WHERE id = $1',
+        [processId.data],
+      )
+      const procNum = procInfo.rows[0]?.process_number || `#${processId.data}`
+      const claimant = procInfo.rows[0]?.claimant || ''
+      const originBase = (typeof req.headers.origin === 'string' ? req.headers.origin : '').replace(/\/+$/, '')
+      const procLink = originBase ? `${originBase}/?page=legal-processes&processId=${encodeURIComponent(String(processId.data))}` : undefined
+      const preview = parsed.data.body.slice(0, 320).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      void notifyUsersByEmail({
+        userIds: notifyMentionIds,
+        preferenceKey: 'legalMentions',
+        eyebrow: 'PROCESSO JURÍDICO · ATECH',
+        subject: `[ATech] Você foi mencionado no Processo ${procNum}`,
+        heading: `${req.session.user!.displayName} mencionou você no Processo ${procNum}`,
+        bodyHtml: `
+          <p style="margin-top:0;"><strong>${req.session.user!.displayName}</strong> mencionou você no processo <strong>${procNum}</strong>${claimant ? ` (${claimant})` : ''}:</p>
+          <blockquote style="margin:12px 0;padding:10px 14px;background:#f8fafc;border-left:3px solid #1d4ed8;color:#334155;">${preview}</blockquote>
+        `,
+        ctaLabel: procLink ? 'Abrir processo' : undefined,
+        ctaUrl: procLink,
+      })
+    }
+
     res.status(201).json({ id: inserted.rows[0].id })
   } catch (error) {
     await client.query('ROLLBACK')

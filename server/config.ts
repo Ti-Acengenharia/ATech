@@ -80,6 +80,35 @@ const envSchema = z.object({
     }
     return value
   }, z.boolean().default(true)),
+  APP_URL: z.preprocess(
+    (value) => typeof value === 'string' && value.trim() === '' ? undefined : value,
+    z.string().url().optional(),
+  ),
+  SMTP_HOST: z.preprocess(
+    (value) => typeof value === 'string' && value.trim() === '' ? undefined : value,
+    z.string().min(1).optional(),
+  ),
+  SMTP_PORT: z.coerce.number().int().min(1).max(65535).optional(),
+  SMTP_SECURE: z.preprocess((value) => {
+    if (typeof value === 'string') {
+      const trimmed = value.trim().toLowerCase()
+      if (trimmed === 'true' || trimmed === '1') return true
+      if (trimmed === 'false' || trimmed === '0') return false
+    }
+    return value
+  }, z.boolean().optional()),
+  SMTP_USER: z.preprocess(
+    (value) => typeof value === 'string' && value.trim() === '' ? undefined : value,
+    z.string().min(1).optional(),
+  ),
+  SMTP_PASS: z.preprocess(
+    (value) => typeof value === 'string' && value.trim() === '' ? undefined : value,
+    z.string().min(1).optional(),
+  ),
+  SMTP_FROM: z.preprocess(
+    (value) => typeof value === 'string' && value.trim() === '' ? undefined : value,
+    z.string().min(1).optional(),
+  ),
 }).superRefine((config, context) => {
   const siengeSettings = [
     config.SIENGE_SUBDOMAIN,

@@ -8,6 +8,7 @@ import {
   BarChart3,
   CalendarClock,
   CalendarDays,
+  Camera,
   Check,
   CheckSquare,
   ChevronLeft,
@@ -29,6 +30,7 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
+  Send,
   ShieldCheck,
   SlidersHorizontal,
   Tag,
@@ -352,12 +354,16 @@ function localInput(value: string | null) {
 
 export default function TicketBoardPage({
   canManageIntegration,
+  canCreateVisitTerms = false,
+  canCreateCompletionTerms = false,
   onOpenValidation,
   currentUser,
   initialTicketId,
   onTicketOpened,
 }: {
   canManageIntegration: boolean
+  canCreateVisitTerms?: boolean
+  canCreateCompletionTerms?: boolean
   onOpenValidation?: () => void
   currentUser: { id: number; role: 'admin' | 'member'; displayName: string }
   initialTicketId?: string | null
@@ -778,7 +784,15 @@ export default function TicketBoardPage({
     for (let offset = 0; offset < bytes.length; offset += chunkSize) {
       binary += String.fromCharCode(...bytes.subarray(offset, offset + chunkSize))
     }
-    const res = await apiRequest<{ id: string; fileName: string; cvcrmStatus?: 'sent' | 'error'; cvcrmError?: string | null }>(
+    const res = await apiRequest<{
+      id: string
+      fileName: string
+      cvcrmStatus?: 'sent' | 'error'
+      cvcrmError?: string | null
+      photosCvcrmStatus?: 'sent' | 'skipped' | 'error'
+      photosSentCount?: number
+      photosCvcrmError?: string | null
+    }>(
       `/api/tickets/${ticket.id}/completion-terms`,
       {
         method: 'POST',
@@ -790,6 +804,11 @@ export default function TicketBoardPage({
         kind: 'error',
         text: `Termo salvo no ATech, mas falhou ao enviar ao CVCRM: ${res.cvcrmError || 'erro desconhecido'}`,
       })
+    } else if (res.photosCvcrmStatus === 'sent' && (res.photosSentCount ?? 0) > 0) {
+      setNotice({
+        kind: 'success',
+        text: `Termo de finalização e ${res.photosSentCount} foto(s) do protocolo #${ticket.protocol} enviados ao Construtor de Vendas.`,
+      })
     } else {
       setNotice({
         kind: 'success',
@@ -797,7 +816,13 @@ export default function TicketBoardPage({
       })
     }
     setRefreshKey((current) => current + 1)
-    return { cvcrmStatus: res.cvcrmStatus, cvcrmError: res.cvcrmError }
+    return {
+      cvcrmStatus: res.cvcrmStatus,
+      cvcrmError: res.cvcrmError,
+      photosCvcrmStatus: res.photosCvcrmStatus,
+      photosSentCount: res.photosSentCount,
+      photosCvcrmError: res.photosCvcrmError,
+    }
   }
 
   async function downloadCompletionTerm(ticketId: string, term: CompletionTermFile) {
@@ -995,6 +1020,8 @@ export default function TicketBoardPage({
         ticket={selected}
         tickets={tickets}
         currentUser={currentUser}
+        canCreateVisitTerms={currentUser.role === 'admin' || canCreateVisitTerms}
+        canCreateCompletionTerms={currentUser.role === 'admin' || canCreateCompletionTerms}
         completionTerms={completionTerms.filter((term) => term.ticket_id === selected.id)}
         onGenerateTerm={() => setTermTicket(selected)}
         onDownloadTerm={(term) => void downloadCompletionTerm(selected.id, term)}
@@ -1834,10 +1861,66 @@ function TicketList({ tickets, stages, onOpen }: {
   </table></div>
 }
 
-function TicketDetailPage({ ticket, tickets, currentUser, completionTerms, onGenerateTerm, onDownloadTerm, onDeleteTerm, onTagsChanged, onBack, onNotice }: {
+interface TicketExecutionPhoto {
+  id: string
+  fileName: string
+  contentType: string
+  fileSize: number
+  caption: string
+  uploadedBy: string | null
+  uploadedByName: string
+  cvcrmSentAt: string | null
+  createdAt: string
+}
+
+async function compressExecutionPhoto(file: File): Promise<{ fileName: string; contentType: string; contentBase64: string }> {
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result || ''))
+    reader.onerror = () => reject(new Error('Falha ao ler imagem.'))
+    reader.readAsDataURL(file)
+  })
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const image = new Image()
+    image.onload = () => resolve(image)
+    image.onerror = () => reject(new Error('Imagem inválida.'))
+    image.src = dataUrl
+  })
+  const maxSide = 1440
+  let w = img.width
+  let h = img.height
+  if (w > maxSide || h > maxSide) {
+    if (w >= h) {
+      h = Math.round((h * maxSide) / w)
+      w = maxSide
+    } else {
+      w = Math.round((w * maxSide) / h)
+      h = maxSide
+    }
+  }
+  const canvas = document.createElement('canvas')
+  canvas.width = w
+  canvas.height = h
+  const ctx = canvas.getContext('2d')
+  if (!ctx) throw new Error('Falha ao processar imagem.')
+  ctx.fillStyle = '#ffffff'
+  ctx.fillRect(0, 0, w, h)
+  ctx.drawImage(img, 0, 0, w, h)
+  const compressedUrl = canvas.toDataURL('image/jpeg', 0.78)
+  const baseName = (file.name || `foto-${Date.now()}.jpg`).replace(/\.[^.]+$/, '')
+  return {
+    fileName: `${baseName}.jpg`,
+    contentType: 'image/jpeg',
+    contentBase64: compressedUrl.split(',')[1] || '',
+  }
+}
+
+function TicketDetailPage({ ticket, tickets, currentUser, canCreateVisitTerms, canCreateCompletionTerms, completionTerms, onGenerateTerm, onDownloadTerm, onDeleteTerm, onTagsChanged, onBack, onNotice }: {
   ticket: TicketSummary
   tickets: TicketSummary[]
   currentUser: { id: number; role: 'admin' | 'member'; displayName: string }
+  canCreateVisitTerms: boolean
+  canCreateCompletionTerms: boolean
   completionTerms: CompletionTermFile[]
   onGenerateTerm: () => void
   onDownloadTerm: (term: CompletionTermFile) => void
@@ -1877,6 +1960,10 @@ function TicketDetailPage({ ticket, tickets, currentUser, completionTerms, onGen
   const [visitFormOpen, setVisitFormOpen] = useState(false)
   const [visits, setVisits] = useState<TicketVisitRecord[]>([])
   const [retryingVisitId, setRetryingVisitId] = useState<string | null>(null)
+  const [executionPhotos, setExecutionPhotos] = useState<TicketExecutionPhoto[]>([])
+  const [uploadingExecutionPhotos, setUploadingExecutionPhotos] = useState(false)
+  const [sendingExecutionPhotos, setSendingExecutionPhotos] = useState(false)
+  const [executionPhotoVisibility, setExecutionPhotoVisibility] = useState<'private' | 'public'>('private')
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
   const [updatingProgramming, setUpdatingProgramming] = useState<Set<string>>(() => new Set())
@@ -1889,11 +1976,96 @@ function TicketDetailPage({ ticket, tickets, currentUser, completionTerms, onGen
 
   const allTicketMediaItems: MediaViewerItem[] = useMemo(() => {
     const items: MediaViewerItem[] = []
+    const seenCvUrls = new Set<string>()
+    const seenAtechFileNames = new Set<string>()
 
-    // 1. CVCRM conversation attachments
+    // 1. Completion terms (Termos de finalização assinados — ATech)
+    for (const term of completionTerms) {
+      seenAtechFileNames.add(term.file_name.trim().toLowerCase())
+      items.push({
+        id: `term-${term.id}`,
+        title: term.file_name,
+        url: `/api/tickets/${ticket.id}/attachments/${term.id}`,
+        downloadUrl: `/api/tickets/${ticket.id}/attachments/${term.id}?download=1`,
+        mimeType: 'application/pdf',
+        fileSize: term.file_size,
+        source: 'Termo de Finalização (AT003)',
+        createdAt: term.created_at,
+        type: 'pdf',
+      })
+    }
+
+    // 2. Finalized technical visits (AT001 e AT002 — ATech)
+    for (const v of visits) {
+      if (v.status !== 'finalized') continue
+      const dateTag = (v.visitDate || v.finalizedAt || v.createdAt || '').slice(0, 10)
+      if (v.declarationAttachmentId) {
+        const declName = `Declaracao_Visita_Tecnica_AT001_Proto_${v.protocol}_${dateTag}.pdf`
+        seenAtechFileNames.add(declName.toLowerCase())
+        items.push({
+          id: `visit-decl-${v.declarationAttachmentId}`,
+          title: declName,
+          url: `/api/tickets/${ticket.id}/attachments/${v.declarationAttachmentId}`,
+          downloadUrl: `/api/tickets/${ticket.id}/attachments/${v.declarationAttachmentId}?download=1`,
+          mimeType: 'application/pdf',
+          source: 'Declaração de Visita (AT001)',
+          createdAt: v.finalizedAt || v.createdAt,
+          type: 'pdf',
+        })
+      }
+      if (v.reportAttachmentId) {
+        const repName = `Relatorio_Vistoria_AT002_Proto_${v.protocol}_${dateTag}.pdf`
+        seenAtechFileNames.add(repName.toLowerCase())
+        items.push({
+          id: `visit-rep-${v.reportAttachmentId}`,
+          title: repName,
+          url: `/api/tickets/${ticket.id}/attachments/${v.reportAttachmentId}`,
+          downloadUrl: `/api/tickets/${ticket.id}/attachments/${v.reportAttachmentId}?download=1`,
+          mimeType: 'application/pdf',
+          source: 'Relatório de Vistoria (AT002)',
+          createdAt: v.finalizedAt || v.createdAt,
+          type: 'pdf',
+        })
+      }
+    }
+
+    // 3. Execution & completion photos (ATech)
+    for (const photo of executionPhotos) {
+      seenAtechFileNames.add(photo.fileName.trim().toLowerCase())
+      items.push({
+        id: `exec-photo-${photo.id}`,
+        title: photo.fileName,
+        url: `/api/tickets/${ticket.id}/execution-photos/${photo.id}`,
+        downloadUrl: `/api/tickets/${ticket.id}/execution-photos/${photo.id}?download=1`,
+        mimeType: photo.contentType,
+        fileSize: photo.fileSize,
+        source: photo.cvcrmSentAt ? 'Foto de execução · Enviada ao CVCRM' : 'Foto de execução',
+        createdAt: photo.createdAt,
+        type: 'image',
+      })
+    }
+
+    // 4. Internal ATech attachments
+    for (const entry of attachments) {
+      seenAtechFileNames.add(entry.file_name.trim().toLowerCase())
+      items.push({
+        id: `internal-${entry.id}`,
+        title: entry.file_name,
+        url: `/api/tickets/${ticket.id}/attachments/${entry.id}`,
+        downloadUrl: `/api/tickets/${ticket.id}/attachments/${entry.id}?download=1`,
+        mimeType: entry.content_type,
+        fileSize: entry.file_size,
+        source: 'Anexo ATech',
+        createdAt: entry.created_at,
+      })
+    }
+
+    // 5. CVCRM conversation attachments (deduplicados contra arquivos já listados do ATech e URLs repetidas)
     for (const msg of cvMessages) {
       for (const file of msg.attachments) {
-        if (!file.url) continue
+        if (!file.url || seenCvUrls.has(file.url)) continue
+        if (file.name && seenAtechFileNames.has(file.name.trim().toLowerCase())) continue
+        seenCvUrls.add(file.url)
         const proxyUrl = `/api/tickets/${ticket.id}/cv-attachment-view?url=${encodeURIComponent(file.url)}&fileName=${encodeURIComponent(file.name)}`
         items.push({
           id: `cv-msg-${file.id || file.url}`,
@@ -1908,9 +2080,11 @@ function TicketDetailPage({ ticket, tickets, currentUser, completionTerms, onGen
       }
     }
 
-    // 2. CVCRM general attachments
+    // 6. CVCRM general attachments (deduplicados)
     for (const file of cvAttachments) {
-      if (!file.url) continue
+      if (!file.url || seenCvUrls.has(file.url)) continue
+      if (file.name && seenAtechFileNames.has(file.name.trim().toLowerCase())) continue
+      seenCvUrls.add(file.url)
       const proxyUrl = `/api/tickets/${ticket.id}/cv-attachment-view?url=${encodeURIComponent(file.url)}&fileName=${encodeURIComponent(file.name)}`
       items.push({
         id: `cv-att-${file.id || file.url}`,
@@ -1924,37 +2098,8 @@ function TicketDetailPage({ ticket, tickets, currentUser, completionTerms, onGen
       })
     }
 
-    // 3. Completion terms (Termos de finalização assinados)
-    for (const term of completionTerms) {
-      items.push({
-        id: `term-${term.id}`,
-        title: term.file_name,
-        url: `/api/tickets/${ticket.id}/attachments/${term.id}`,
-        downloadUrl: `/api/tickets/${ticket.id}/attachments/${term.id}?download=1`,
-        mimeType: 'application/pdf',
-        fileSize: term.file_size,
-        source: 'Termo assinado',
-        createdAt: term.created_at,
-        type: 'pdf',
-      })
-    }
-
-    // 4. Internal ATech attachments
-    for (const entry of attachments) {
-      items.push({
-        id: `internal-${entry.id}`,
-        title: entry.file_name,
-        url: `/api/tickets/${ticket.id}/attachments/${entry.id}`,
-        downloadUrl: `/api/tickets/${ticket.id}/attachments/${entry.id}?download=1`,
-        mimeType: entry.content_type,
-        fileSize: entry.file_size,
-        source: 'Anexo ATech',
-        createdAt: entry.created_at,
-      })
-    }
-
     return items
-  }, [ticket.id, cvMessages, cvAttachments, completionTerms, attachments])
+  }, [ticket.id, cvMessages, cvAttachments, completionTerms, visits, attachments, executionPhotos])
 
   function openMediaViewer(itemTargetId?: string | number) {
     if (itemTargetId !== undefined) {
@@ -1978,7 +2123,8 @@ function TicketDetailPage({ ticket, tickets, currentUser, completionTerms, onGen
       apiRequest<{ messages: CvTicketMessage[]; attachments: CvTicketAttachment[] }>(`/api/tickets/${ticket.id}/cv-conversation`),
       apiRequest<{ tags: TicketTag[] }>('/api/tickets/tags'),
       apiRequest<{ visits: TicketVisitRecord[] }>(`/api/tickets/${ticket.id}/visits`).catch(() => ({ visits: [] })),
-    ]).then(([commentsResult, subtasksResult, programmingResult, peopleResult, historyResult, attachmentResult, conversation, tags, visitsRes]) => {
+      apiRequest<{ photos: TicketExecutionPhoto[]; defaultVisibility: 'private' | 'public' }>(`/api/tickets/${ticket.id}/execution-photos`).catch(() => ({ photos: [], defaultVisibility: 'private' as const })),
+    ]).then(([commentsResult, subtasksResult, programmingResult, peopleResult, historyResult, attachmentResult, conversation, tags, visitsRes, execPhotosRes]) => {
       if (cancelled) return
       setComments(commentsResult.comments)
       setSubtasks(subtasksResult.subtasks)
@@ -1992,6 +2138,8 @@ function TicketDetailPage({ ticket, tickets, currentUser, completionTerms, onGen
       setTagOptions(tags.tags)
       setSelectedTagIds((ticket.tags ?? []).filter((tag) => !tag.id.startsWith('system-')).map((tag) => tag.id))
       setVisits(visitsRes.visits)
+      setExecutionPhotos(execPhotosRes.photos)
+      setExecutionPhotoVisibility(execPhotosRes.defaultVisibility)
     }).catch((requestError: unknown) => {
       if (!cancelled) setError(requestError instanceof Error ? requestError.message : 'Não foi possível carregar os detalhes do chamado.')
     }).finally(() => { if (!cancelled) setLoading(false) })
@@ -2293,6 +2441,69 @@ function TicketDetailPage({ ticket, tickets, currentUser, completionTerms, onGen
     }
   }
 
+  async function uploadExecutionPhotos(files: FileList | null) {
+    if (!files || !files.length) return
+    setUploadingExecutionPhotos(true)
+    setError('')
+    try {
+      const prepared: Array<{ fileName: string; contentType: string; contentBase64: string }> = []
+      for (const file of Array.from(files).slice(0, 15)) {
+        if (!file.type.startsWith('image/')) continue
+        prepared.push(await compressExecutionPhoto(file))
+      }
+      if (!prepared.length) {
+        setError('Selecione ao menos uma imagem válida (JPEG, PNG ou WebP).')
+        return
+      }
+      await apiRequest(`/api/tickets/${ticket.id}/execution-photos`, {
+        method: 'POST',
+        body: JSON.stringify({ photos: prepared }),
+      })
+      onNotice({ kind: 'success', text: `${prepared.length} foto(s) de execução adicionada(s) ao chamado.` })
+      setRefresh((current) => current + 1)
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : 'Não foi possível enviar as fotos.')
+    } finally {
+      setUploadingExecutionPhotos(false)
+    }
+  }
+
+  async function deleteExecutionPhoto(photo: TicketExecutionPhoto) {
+    if (!window.confirm(`Excluir a foto "${photo.fileName}"?`)) return
+    setError('')
+    try {
+      await apiRequest(`/api/tickets/${ticket.id}/execution-photos/${photo.id}`, { method: 'DELETE' })
+      setExecutionPhotos((current) => current.filter((item) => item.id !== photo.id))
+      onNotice({ kind: 'success', text: 'Foto excluída com sucesso.' })
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : 'Não foi possível excluir a foto.')
+    }
+  }
+
+  async function sendExecutionPhotosToCvcrm() {
+    if (!executionPhotos.length) return
+    setSendingExecutionPhotos(true)
+    setError('')
+    try {
+      const res = await apiRequest<{ sent: boolean; count: number }>(`/api/tickets/${ticket.id}/execution-photos/send-cvcrm`, {
+        method: 'POST',
+        body: JSON.stringify({ visibility: executionPhotoVisibility }),
+      })
+      onNotice({
+        kind: 'success',
+        text: `${res.count} foto(s) enviada(s) ao Construtor de Vendas em ordem cronológica (${executionPhotoVisibility === 'public' ? 'Público' : 'Privado/Interno'}).`,
+      })
+      setRefresh((current) => current + 1)
+    } catch (requestError) {
+      onNotice({
+        kind: 'error',
+        text: requestError instanceof Error ? requestError.message : 'Não foi possível enviar as fotos ao CVCRM.',
+      })
+    } finally {
+      setSendingExecutionPhotos(false)
+    }
+  }
+
   async function deleteAttachment(attachmentId: string, fileName: string) {
     if (!window.confirm(`Excluir permanentemente o anexo "${fileName}"?`)) return
     try {
@@ -2530,8 +2741,8 @@ function TicketDetailPage({ ticket, tickets, currentUser, completionTerms, onGen
           onClick={() => setDetailTab('terms')}
         >
           <FileSignature size={15} /> <span>Documentos & Termos</span>
-          {(completionTerms.length + attachments.length) > 0 && (
-            <span className="tab-pill">{completionTerms.length + attachments.length}</span>
+          {(completionTerms.length + attachments.length + executionPhotos.length + visits.filter((v) => v.status === 'finalized').length) > 0 && (
+            <span className="tab-pill">{completionTerms.length + attachments.length + executionPhotos.length + visits.filter((v) => v.status === 'finalized').length}</span>
           )}
         </button>
 
@@ -3160,14 +3371,16 @@ function TicketDetailPage({ ticket, tickets, currentUser, completionTerms, onGen
                 </div>
               </div>
               <div className="ticket-detail-terms">
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px' }}>
-                  <button type="button" className="primary-button" onClick={() => setVisitFormOpen(true)}>
-                    <FileSignature size={15} /> {visits.some((v) => v.status === 'draft') ? 'Continuar Cadastro de Visita' : 'Cadastro de Visita'}
-                  </button>
-                  <button type="button" className="secondary-button" onClick={() => void handleEmitBlankDeclarationTemplate()}>
-                    <Download size={15} /> Emitir Modelo em Branco (AT001)
-                  </button>
-                </div>
+                {canCreateVisitTerms && (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px' }}>
+                    <button type="button" className="primary-button" onClick={() => setVisitFormOpen(true)}>
+                      <FileSignature size={15} /> {visits.some((v) => v.status === 'draft') ? 'Continuar Cadastro de Visita' : 'Cadastro de Visita'}
+                    </button>
+                    <button type="button" className="secondary-button" onClick={() => void handleEmitBlankDeclarationTemplate()}>
+                      <Download size={15} /> Emitir Modelo em Branco (AT001)
+                    </button>
+                  </div>
+                )}
 
                 {visits.length > 0 ? (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', width: '100%', marginTop: '8px' }}>
@@ -3286,9 +3499,11 @@ function TicketDetailPage({ ticket, tickets, currentUser, completionTerms, onGen
                 </div>
               </div>
               <div className="ticket-detail-terms">
-                <button type="button" className="secondary-button" onClick={onGenerateTerm}>
-                  <FileSignature size={15} /> Gerar termo de finalização
-                </button>
+                {canCreateCompletionTerms && (
+                  <button type="button" className="secondary-button" onClick={onGenerateTerm}>
+                    <FileSignature size={15} /> Gerar termo de finalização
+                  </button>
+                )}
                 {completionTerms.length ? completionTerms.map((term) => (
                   <div className="ticket-card-saved-term" key={term.id}>
                     <button
@@ -3318,6 +3533,180 @@ function TicketDetailPage({ ticket, tickets, currentUser, completionTerms, onGen
                   </div>
                 )) : <p className="ticket-empty-inline">Nenhum termo assinado salvo neste protocolo.</p>}
               </div>
+            </section>
+
+            <section className="ticket-info-section">
+              <div className="ticket-section-heading" style={{ flexWrap: 'wrap', gap: '10px' }}>
+                <div>
+                  <h2>Fotos de execução e finalização ({executionPhotos.length})</h2>
+                  <p>
+                    Alimente as fotos do serviço em execução ou finalizado. Ao assinar o Termo de Finalização, todas serão enviadas automaticamente ao CVCRM em ordem cronológica (em comentário separado), ou envie manualmente abaixo.
+                  </p>
+                </div>
+                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+                  <label className={`secondary-button attachment-upload-button ${uploadingExecutionPhotos ? 'is-disabled' : ''}`}>
+                    <Camera size={15} /> {uploadingExecutionPhotos ? 'Enviando...' : 'Tirar foto'}
+                    <input
+                      className="sr-only"
+                      type="file"
+                      accept="image/*"
+                      capture="environment"
+                      disabled={uploadingExecutionPhotos}
+                      onChange={(event) => { void uploadExecutionPhotos(event.target.files); event.currentTarget.value = '' }}
+                    />
+                  </label>
+                  <label className={`secondary-button attachment-upload-button ${uploadingExecutionPhotos ? 'is-disabled' : ''}`}>
+                    <Paperclip size={15} /> {uploadingExecutionPhotos ? 'Enviando...' : 'Anexar fotos'}
+                    <input
+                      className="sr-only"
+                      type="file"
+                      accept="image/*"
+                      multiple
+                      disabled={uploadingExecutionPhotos}
+                      onChange={(event) => { void uploadExecutionPhotos(event.target.files); event.currentTarget.value = '' }}
+                    />
+                  </label>
+                </div>
+              </div>
+
+              {executionPhotos.length > 0 ? (
+                <>
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))',
+                      gap: '10px',
+                      marginBottom: '12px',
+                    }}
+                  >
+                    {executionPhotos.map((photo, index) => (
+                      <div
+                        key={photo.id}
+                        style={{
+                          border: '1px solid #dbe5f0',
+                          borderRadius: '10px',
+                          overflow: 'hidden',
+                          background: '#ffffff',
+                          display: 'flex',
+                          flexDirection: 'column',
+                        }}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => openMediaViewer(`exec-photo-${photo.id}`)}
+                          title={`Visualizar ${photo.fileName}`}
+                          style={{
+                            border: 'none',
+                            padding: 0,
+                            background: '#f1f5f9',
+                            cursor: 'pointer',
+                            aspectRatio: '4 / 3',
+                            position: 'relative',
+                            overflow: 'hidden',
+                          }}
+                        >
+                          <img
+                            src={`/api/tickets/${ticket.id}/execution-photos/${photo.id}`}
+                            alt={photo.fileName}
+                            loading="lazy"
+                            style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+                          />
+                          <span
+                            style={{
+                              position: 'absolute',
+                              top: '6px',
+                              left: '6px',
+                              background: 'rgba(15, 23, 42, 0.72)',
+                              color: '#ffffff',
+                              fontSize: '10px',
+                              fontWeight: 700,
+                              padding: '2px 6px',
+                              borderRadius: '999px',
+                            }}
+                          >
+                            #{index + 1}
+                          </span>
+                          {photo.cvcrmSentAt && (
+                            <span
+                              style={{
+                                position: 'absolute',
+                                bottom: '6px',
+                                left: '6px',
+                                background: '#16a34a',
+                                color: '#ffffff',
+                                fontSize: '10px',
+                                fontWeight: 700,
+                                padding: '2px 6px',
+                                borderRadius: '999px',
+                              }}
+                            >
+                              CVCRM ✓
+                            </span>
+                          )}
+                        </button>
+                        <div style={{ padding: '6px 8px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '4px' }}>
+                          <div style={{ minWidth: 0 }}>
+                            <div style={{ fontSize: '11px', fontWeight: 600, color: '#1e293b', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {formatDate(photo.createdAt)}
+                            </div>
+                            <div style={{ fontSize: '10px', color: '#64748b', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {photo.uploadedByName || 'Técnico'}
+                            </div>
+                          </div>
+                          {(currentUser.role === 'admin' || !photo.uploadedBy || String(photo.uploadedBy) === String(currentUser.id)) && (
+                            <button
+                              type="button"
+                              className="icon-button icon-button-danger"
+                              title="Excluir foto"
+                              aria-label={`Excluir ${photo.fileName}`}
+                              onClick={() => void deleteExecutionPhoto(photo)}
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: '10px',
+                      flexWrap: 'wrap',
+                      padding: '10px 12px',
+                      borderRadius: '10px',
+                      background: '#f8fafc',
+                      border: '1px solid #e2e8f0',
+                    }}
+                  >
+                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', fontSize: '0.82rem', color: '#334155', fontWeight: 600 }}>
+                      <span>Visibilidade no CVCRM:</span>
+                      <select
+                        value={executionPhotoVisibility}
+                        disabled={sendingExecutionPhotos}
+                        onChange={(e) => setExecutionPhotoVisibility(e.target.value === 'public' ? 'public' : 'private')}
+                        style={{ padding: '5px 8px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '0.8rem', background: '#ffffff' }}
+                      >
+                        <option value="private">Privado (Interno)</option>
+                        <option value="public">Público (Externo / Cliente vê)</option>
+                      </select>
+                    </label>
+                    <button
+                      type="button"
+                      className="primary-button"
+                      disabled={sendingExecutionPhotos}
+                      onClick={() => void sendExecutionPhotosToCvcrm()}
+                    >
+                      <Send size={14} /> {sendingExecutionPhotos ? 'Enviando fotos ao CVCRM...' : 'Enviar fotos ao CVCRM'}
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <p className="ticket-empty-inline">Nenhuma foto de execução/finalização adicionada neste protocolo.</p>
+              )}
             </section>
 
             <section className="ticket-info-section">

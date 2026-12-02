@@ -7,6 +7,7 @@ import {
   encryptPersonalData,
   isPersonalDataEncryptionConfigured,
 } from './personal-data.js'
+import { normalizeEmailPreferences, resolveSmtpConfig } from './email-notifications.js'
 
 export type PeriodicityUnit = 'days' | 'months' | 'years'
 
@@ -275,10 +276,25 @@ export async function runMaintenanceAlerts(
   if (trigger === 'auto' && !settings.enabled) {
     return { sent: false, alertedCount: 0, message: 'Envio automático desativado.' }
   }
-  if (!settings.recipientEmails.length) {
-    return { sent: false, alertedCount: 0, message: 'Nenhum e-mail destinatário configurado.' }
+
+  // Unir destinatários fixos do Admin + usuários que ativaram "Manutenções Preventivas" no próprio perfil
+  const profileRecipientsRes = await pool.query<{ email: string; email_notification_preferences: unknown }>(
+    `SELECT u.email, u.email_notification_preferences
+     FROM users u
+     WHERE u.status = 'active'
+       AND (u.role = 'admin' OR EXISTS (SELECT 1 FROM user_page_access p WHERE p.user_id = u.id AND p.page_key = 'maintenances'))`,
+  )
+  const profileEmails = profileRecipientsRes.rows
+    .filter((row) => normalizeEmailPreferences(row.email_notification_preferences).maintenanceAlerts)
+    .map((row) => row.email.trim().toLowerCase())
+
+  const allRecipients = [...new Set([...settings.recipientEmails, ...profileEmails].filter(Boolean))]
+  if (!allRecipients.length) {
+    return { sent: false, alertedCount: 0, message: 'Nenhum e-mail destinatário configurado (nem no Admin nem nos perfis).' }
   }
-  if (!settings.smtpHost) {
+
+  const resolvedSmtp = await resolveSmtpConfig()
+  if (!resolvedSmtp) {
     return { sent: false, alertedCount: 0, message: 'Servidor SMTP não configurado.' }
   }
 
@@ -334,11 +350,19 @@ export async function runMaintenanceAlerts(
     `
   }).join('')
 
-  const transporter = createTransporter(settings)
-  const from = settings.smtpFrom || settings.smtpUser || 'no-reply@atech.local'
+  const transporter = nodemailer.createTransport({
+    host: resolvedSmtp.host,
+    port: resolvedSmtp.port,
+    secure: resolvedSmtp.secure,
+    auth: resolvedSmtp.user ? { user: resolvedSmtp.user, pass: resolvedSmtp.pass } : undefined,
+    connectionTimeout: 12_000,
+    greetingTimeout: 10_000,
+    socketTimeout: 15_000,
+  })
+  const from = resolvedSmtp.from
   await transporter.sendMail({
     from,
-    to: settings.recipientEmails.join(', '),
+    to: allRecipients.join(', '),
     subject: `[ATech] Aviso de Manutenção Preventiva (${plans.length} item(ns) próximo(s) ou atrasado(s))`,
     html: `
       <div style="font-family: Arial, sans-serif; color: #0f172a; max-width: 720px; margin: 0 auto; border: 1px solid #dbe5f0; border-radius: 12px; overflow: hidden;">

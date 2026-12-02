@@ -8,6 +8,7 @@ export interface CvcrmVisitSyncSettings {
   declarationVisibility: VisitDocumentVisibility
   reportVisibility: VisitDocumentVisibility
   completionTermVisibility: VisitDocumentVisibility
+  executionPhotosVisibility: VisitDocumentVisibility
 }
 
 const SETTINGS_KEY = 'cvcrm_visit_sync_settings'
@@ -17,6 +18,7 @@ const DEFAULT_SETTINGS: CvcrmVisitSyncSettings = {
   declarationVisibility: 'private',
   reportVisibility: 'private',
   completionTermVisibility: 'private',
+  executionPhotosVisibility: 'private',
 }
 
 export async function getCvcrmVisitSyncSettings(): Promise<CvcrmVisitSyncSettings> {
@@ -33,6 +35,7 @@ export async function getCvcrmVisitSyncSettings(): Promise<CvcrmVisitSyncSetting
       declarationVisibility: raw.declarationVisibility === 'public' ? 'public' : 'private',
       reportVisibility: raw.reportVisibility === 'public' ? 'public' : 'private',
       completionTermVisibility: raw.completionTermVisibility === 'public' ? 'public' : 'private',
+      executionPhotosVisibility: raw.executionPhotosVisibility === 'public' ? 'public' : 'private',
     }
   } catch {
     return { ...DEFAULT_SETTINGS }
@@ -48,6 +51,7 @@ export async function saveCvcrmVisitSyncSettings(
     declarationVisibility: input.declarationVisibility === 'public' ? 'public' : 'private',
     reportVisibility: input.reportVisibility === 'public' ? 'public' : 'private',
     completionTermVisibility: input.completionTermVisibility === 'public' ? 'public' : 'private',
+    executionPhotosVisibility: input.executionPhotosVisibility === 'public' ? 'public' : 'private',
   }
 
   await pool.query(
@@ -61,16 +65,30 @@ export async function saveCvcrmVisitSyncSettings(
   return sanitized
 }
 
-export async function sendCvcrmVisitDocumentComment(params: {
+export interface CvcrmAttachmentInput {
+  fileName: string
+  contentType: string
+  fileBuffer: Buffer
+}
+
+export interface CvcrmSendReceipt {
+  endpoint: string
+  payload: Record<string, unknown>
+  responseText: string
+}
+
+export async function sendCvcrmAttachmentsComment(params: {
   ticketId: string | number
   protocol: string
   message: string
   isPublic: boolean
-  fileName: string
-  fileBuffer: Buffer
-}): Promise<void> {
+  files: CvcrmAttachmentInput[]
+}): Promise<CvcrmSendReceipt> {
   if (!env.CVCRM_SUBDOMAIN || !env.CVCRM_API_EMAIL || !env.CVCRM_API_TOKEN) {
     throw new Error('CVCRM não configurado (defina CVCRM_SUBDOMAIN, CVCRM_API_EMAIL e CVCRM_API_TOKEN no .env).')
+  }
+  if (!params.files.length) {
+    throw new Error('Nenhum arquivo informado para envio ao CVCRM.')
   }
 
   const baseUrl = `https://${env.CVCRM_SUBDOMAIN}.cvcrm.com.br/api`
@@ -81,19 +99,28 @@ export async function sendCvcrmVisitDocumentComment(params: {
     token: env.CVCRM_API_TOKEN,
   }
 
-  const base64Pdf = params.fileBuffer.toString('base64')
   const payload = {
     idatendimento: Number(params.ticketId),
     mensagem: params.message,
     cliente_visualiza: params.isPublic ? 'S' : 'N',
-    arquivos: [
-      {
-        nome: params.fileName,
-        tamanho_bytes: String(params.fileBuffer.length),
-        tipo: 'application/pdf',
-        base64: base64Pdf,
-      },
-    ],
+    arquivos: params.files.map((file) => ({
+      nome: file.fileName,
+      tamanho_bytes: String(file.fileBuffer.length),
+      tipo: file.contentType,
+      base64: file.fileBuffer.toString('base64'),
+    })),
+  }
+
+  const sanitizedPayload = {
+    idatendimento: payload.idatendimento,
+    mensagem: payload.mensagem,
+    cliente_visualiza: payload.cliente_visualiza,
+    arquivos: params.files.map((file) => ({
+      nome: file.fileName,
+      tamanho_bytes: String(file.fileBuffer.length),
+      tipo: file.contentType,
+      base64: `<base64 omitido (${file.fileBuffer.length} bytes)>`,
+    })),
   }
 
   const candidatePaths = [
@@ -109,7 +136,7 @@ export async function sendCvcrmVisitDocumentComment(params: {
         method: 'POST',
         headers,
         body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(45_000),
+        signal: AbortSignal.timeout(60_000),
       })
 
       const text = await response.text().catch(() => '')
@@ -139,7 +166,11 @@ export async function sendCvcrmVisitDocumentComment(params: {
             // Resposta não-JSON com HTTP 2xx considerada aceita
           }
         }
-        return
+        return {
+          endpoint: `${baseUrl}${path}`,
+          payload: sanitizedPayload,
+          responseText: text.slice(0, 500),
+        }
       }
 
       lastError = `HTTP ${response.status} em ${path}${text ? `: ${text.slice(0, 220)}` : ''}`
@@ -152,5 +183,28 @@ export async function sendCvcrmVisitDocumentComment(params: {
     }
   }
 
-  throw new Error(lastError || 'Falha ao enviar documento da visita ao CVCRM.')
+  throw new Error(lastError || 'Falha ao enviar anexos ao CVCRM.')
+}
+
+export async function sendCvcrmVisitDocumentComment(params: {
+  ticketId: string | number
+  protocol: string
+  message: string
+  isPublic: boolean
+  fileName: string
+  fileBuffer: Buffer
+}): Promise<CvcrmSendReceipt> {
+  return sendCvcrmAttachmentsComment({
+    ticketId: params.ticketId,
+    protocol: params.protocol,
+    message: params.message,
+    isPublic: params.isPublic,
+    files: [
+      {
+        fileName: params.fileName,
+        contentType: 'application/pdf',
+        fileBuffer: params.fileBuffer,
+      },
+    ],
+  })
 }

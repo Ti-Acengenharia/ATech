@@ -1,6 +1,7 @@
 import { pool } from '../db.js'
 import { env } from '../config.js'
 import { broadcastSyncEvent } from './sync-events.js'
+import { notifyUsersByEmail } from './email-notifications.js'
 
 export interface CvcrmRawUnit {
   idunidade: number
@@ -362,6 +363,14 @@ export async function syncStockUnitsFromCvcrm(): Promise<{
               ],
             )
             notificationsCreated = true
+            void notifyUsersByEmail({
+              userIds,
+              preferenceKey: 'stockUnitUpdates',
+              eyebrow: 'UNIDADES EM ESTOQUE · ATECH',
+              subject: `[ATech] Situação alterada: ${su.unitName} (${emp.nome})`,
+              heading: `Alteração de status em unidade em estoque`,
+              bodyHtml: `<p style="margin-top:0;">${notifMsg}</p>`,
+            })
           }
         }
 

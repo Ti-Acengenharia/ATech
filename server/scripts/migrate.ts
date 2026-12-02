@@ -94,6 +94,9 @@ try {
     '072_maintenances.sql',
     '073_maintenances_kind.sql',
     '074_completion_term_drafts.sql',
+    '075_user_email_notification_preferences.sql',
+    '076_ticket_execution_photos.sql',
+    '077_user_term_permissions.sql',
   ]
 
   let newlyAppliedCount = 0

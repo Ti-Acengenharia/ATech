@@ -1,12 +1,38 @@
 import { useEffect, useRef, useState, type FormEvent, type PointerEvent } from 'react'
-import { KeyRound, LogOut, RotateCcw, Save, ShieldCheck, X } from 'lucide-react'
+import { Bell, Check, KeyRound, LogOut, Mail, RotateCcw, Save, ShieldCheck, X } from 'lucide-react'
 import { apiRequest } from './api/client'
 
+interface EmailNotificationPreferences {
+  ticketMentions: boolean
+  legalMentions: boolean
+  taskDeadlines: boolean
+  legalDeadlines: boolean
+  maintenanceAlerts: boolean
+  stockUnitUpdates: boolean
+  signedTerms: boolean
+  deadlineLeadDays: number
+}
+
 interface UserProfile {
+  email: string
   displayName: string
   jobTitle: string
   hasSignature: boolean
   hasPin: boolean
+  emailPreferences: EmailNotificationPreferences
+  emailDeliveryConfigured: boolean
+  pageAccess: string[]
+}
+
+const DEFAULT_EMAIL_PREFS: EmailNotificationPreferences = {
+  ticketMentions: false,
+  legalMentions: false,
+  taskDeadlines: false,
+  legalDeadlines: false,
+  maintenanceAlerts: false,
+  stockUnitUpdates: false,
+  signedTerms: false,
+  deadlineLeadDays: 2,
 }
 
 export default function UserProfileModal({
@@ -32,6 +58,9 @@ export default function UserProfileModal({
   const [loading, setLoading] = useState(true)
   const [savingProfile, setSavingProfile] = useState(false)
   const [savingSignature, setSavingSignature] = useState(false)
+  const [emailPrefs, setEmailPrefs] = useState<EmailNotificationPreferences>(DEFAULT_EMAIL_PREFS)
+  const [savingEmailPrefs, setSavingEmailPrefs] = useState(false)
+  const [emailPrefsSaved, setEmailPrefsSaved] = useState(false)
   const [error, setError] = useState('')
 
   useEffect(() => {
@@ -42,6 +71,9 @@ export default function UserProfileModal({
         setProfile(result)
         setDisplayName(result.displayName)
         setJobTitle(result.jobTitle)
+        if (result.emailPreferences) {
+          setEmailPrefs(result.emailPreferences)
+        }
       })
       .catch((requestError: unknown) => {
         if (!cancelled) setError(requestError instanceof Error ? requestError.message : 'Não foi possível carregar seu perfil.')
@@ -206,6 +238,31 @@ export default function UserProfileModal({
     }
   }
 
+  async function saveEmailPreferences(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setSavingEmailPrefs(true)
+    setEmailPrefsSaved(false)
+    setError('')
+    try {
+      const res = await apiRequest<{ emailPreferences: EmailNotificationPreferences }>('/api/profile/email-preferences', {
+        method: 'PATCH',
+        body: JSON.stringify(emailPrefs),
+      })
+      setEmailPrefs(res.emailPreferences)
+      setEmailPrefsSaved(true)
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : 'Não foi possível salvar suas preferências de e-mail.')
+    } finally {
+      setSavingEmailPrefs(false)
+    }
+  }
+
+  const hasPage = (key: string) => (profile?.pageAccess ?? []).includes(key)
+  const togglePref = (key: Exclude<keyof EmailNotificationPreferences, 'deadlineLeadDays'>) => {
+    setEmailPrefsSaved(false)
+    setEmailPrefs((prev) => ({ ...prev, [key]: !prev[key] }))
+  }
+
   return (
     <div className="profile-modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
       <section className="profile-modal" role="dialog" aria-modal="true" aria-labelledby="profile-modal-heading">
@@ -241,6 +298,122 @@ export default function UserProfileModal({
                   <button type="submit" className="secondary-button" disabled={savingSignature || (Boolean(newPin) && newPin !== confirmPin)}><Save size={14} /> {savingSignature ? 'Salvando...' : 'Salvar assinatura e PIN'}</button>
                 </form>
               )}
+            </section>
+
+            <section className="profile-signature-field">
+              <div className="profile-signature-heading">
+                <div>
+                  <strong>Notificações por e-mail</strong>
+                  <small>
+                    Escolha quais avisos deseja receber em <strong>{profile?.email || 'seu e-mail corporativo'}</strong>.
+                  </small>
+                </div>
+                <Mail size={17} />
+              </div>
+
+              {profile && !profile.emailDeliveryConfigured && (
+                <p className="profile-pin-note" style={{ marginTop: 0 }}>
+                  O servidor de e-mail (SMTP) ainda não foi configurado pelo administrador. Suas preferências já podem ser salvas e passarão a funcionar assim que o SMTP for ativado.
+                </p>
+              )}
+
+              <form onSubmit={(event) => void saveEmailPreferences(event)} style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                {hasPage('tickets') && (
+                  <label style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', fontSize: '0.82rem', color: '#1e293b', cursor: 'pointer' }}>
+                    <input type="checkbox" checked={emailPrefs.ticketMentions} onChange={() => togglePref('ticketMentions')} style={{ marginTop: '2px' }} />
+                    <span>
+                      <strong>Menções e respostas em Chamados</strong>
+                      <small style={{ display: 'block', color: '#64748b' }}>Receber aviso imediato quando alguém mencionar você ou responder seu comentário.</small>
+                    </span>
+                  </label>
+                )}
+
+                {hasPage('personal-activities') && (
+                  <label style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', fontSize: '0.82rem', color: '#1e293b', cursor: 'pointer' }}>
+                    <input type="checkbox" checked={emailPrefs.taskDeadlines} onChange={() => togglePref('taskDeadlines')} style={{ marginTop: '2px' }} />
+                    <span>
+                      <strong>Lembrete diário de prazos de Tarefas e Minhas Atividades</strong>
+                      <small style={{ display: 'block', color: '#64748b' }}>Resumo diário às 08h com tarefas atrasadas ou próximas do vencimento.</small>
+                    </span>
+                  </label>
+                )}
+
+                {hasPage('legal-processes') && (
+                  <>
+                    <label style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', fontSize: '0.82rem', color: '#1e293b', cursor: 'pointer' }}>
+                      <input type="checkbox" checked={emailPrefs.legalMentions} onChange={() => togglePref('legalMentions')} style={{ marginTop: '2px' }} />
+                      <span>
+                        <strong>Menções em Processos Jurídicos</strong>
+                        <small style={{ display: 'block', color: '#64748b' }}>Receber aviso imediato quando alguém mencionar você em um processo.</small>
+                      </span>
+                    </label>
+                    <label style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', fontSize: '0.82rem', color: '#1e293b', cursor: 'pointer' }}>
+                      <input type="checkbox" checked={emailPrefs.legalDeadlines} onChange={() => togglePref('legalDeadlines')} style={{ marginTop: '2px' }} />
+                      <span>
+                        <strong>Lembrete diário de prazos / pagamentos Jurídicos</strong>
+                        <small style={{ display: 'block', color: '#64748b' }}>Resumo diário às 08h com vencimentos pendentes em processos ativos.</small>
+                      </span>
+                    </label>
+                  </>
+                )}
+
+                {hasPage('maintenances') && (
+                  <label style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', fontSize: '0.82rem', color: '#1e293b', cursor: 'pointer' }}>
+                    <input type="checkbox" checked={emailPrefs.maintenanceAlerts} onChange={() => togglePref('maintenanceAlerts')} style={{ marginTop: '2px' }} />
+                    <span>
+                      <strong>Alertas de Manutenções Preventivas</strong>
+                      <small style={{ display: 'block', color: '#64748b' }}>Receber aviso quando manutenções periódicas estiverem próximas da data prevista ou atrasadas.</small>
+                    </span>
+                  </label>
+                )}
+
+                {hasPage('stock-units') && (
+                  <label style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', fontSize: '0.82rem', color: '#1e293b', cursor: 'pointer' }}>
+                    <input type="checkbox" checked={emailPrefs.stockUnitUpdates} onChange={() => togglePref('stockUnitUpdates')} style={{ marginTop: '2px' }} />
+                    <span>
+                      <strong>Alterações em Unidades em Estoque</strong>
+                      <small style={{ display: 'block', color: '#64748b' }}>Receber aviso quando uma unidade em estoque mudar de situação e precisar de vistoria.</small>
+                    </span>
+                  </label>
+                )}
+
+                {hasPage('tickets') && (
+                  <label style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', fontSize: '0.82rem', color: '#1e293b', cursor: 'pointer' }}>
+                    <input type="checkbox" checked={emailPrefs.signedTerms} onChange={() => togglePref('signedTerms')} style={{ marginTop: '2px' }} />
+                    <span>
+                      <strong>Termos de Visita e Finalização assinados</strong>
+                      <small style={{ display: 'block', color: '#64748b' }}>Receber aviso sempre que um cliente assinar um termo AT001/AT002 ou AT003.</small>
+                    </span>
+                  </label>
+                )}
+
+                {(emailPrefs.taskDeadlines || emailPrefs.legalDeadlines) && (
+                  <label className="ticket-form-field" style={{ marginTop: '4px', maxWidth: '240px' }}>
+                    <span>Antecedência dos lembretes de prazo (dias)</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={30}
+                      value={emailPrefs.deadlineLeadDays}
+                      onChange={(e) => {
+                        setEmailPrefsSaved(false)
+                        setEmailPrefs((prev) => ({ ...prev, deadlineLeadDays: Math.min(30, Math.max(1, Number(e.target.value) || 2)) }))
+                      }}
+                    />
+                  </label>
+                )}
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginTop: '6px', flexWrap: 'wrap' }}>
+                  <button type="submit" className="secondary-button" disabled={savingEmailPrefs}>
+                    <Bell size={14} /> {savingEmailPrefs ? 'Salvando...' : 'Salvar preferências de e-mail'}
+                  </button>
+                  {emailPrefsSaved && (
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '0.78rem', fontWeight: 600, color: '#15803d' }}>
+                      <Check size={14} /> Preferências salvas!
+                    </span>
+                  )}
+                </div>
+              </form>
             </section>
           </>}
           {error && <p className="form-error" role="alert">{error}</p>}

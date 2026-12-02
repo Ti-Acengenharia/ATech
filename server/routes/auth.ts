@@ -59,6 +59,8 @@ router.get('/session', async (req, res, next) => {
       corporateDomain: env.CORPORATE_DOMAIN,
       canAccessLegalProcesses: false,
       canViewOtherPersonalActivities: false,
+      canCreateVisitTerms: false,
+      canCreateCompletionTerms: false,
       pageAccess: [],
       sessionTimeoutMinutes: timeoutMinutes,
     })
@@ -97,6 +99,8 @@ router.get('/session', async (req, res, next) => {
       page_access: string[]
       access_profiles: string[]
       can_view_other_personal_activities: boolean
+      can_create_visit_terms: boolean
+      can_create_completion_terms: boolean
     }>(
       `SELECT COALESCE((
          SELECT array_agg(page_key ORDER BY page_key)
@@ -108,7 +112,9 @@ router.get('/session', async (req, res, next) => {
        ), ARRAY[]::varchar[]) AS access_profiles,
        COALESCE((
          SELECT can_view_others FROM user_personal_activity_permissions WHERE user_id = $1
-       ), FALSE) OR $2 = 'admin' AS can_view_other_personal_activities
+       ), FALSE) OR $2 = 'admin' AS can_view_other_personal_activities,
+       (COALESCE(can_create_visit_terms, FALSE) OR $2 = 'admin') AS can_create_visit_terms,
+       (COALESCE(can_create_completion_terms, FALSE) OR $2 = 'admin') AS can_create_completion_terms
        FROM users WHERE id = $1 AND role = $2 AND status = 'active'`,
       [sessionUser.id, sessionUser.role],
     )
@@ -126,6 +132,8 @@ router.get('/session', async (req, res, next) => {
         corporateDomain: env.CORPORATE_DOMAIN,
         canAccessLegalProcesses: sessionUser.role === 'admin' || pageAccess.includes('legal-processes'),
         canViewOtherPersonalActivities: result.rows[0].can_view_other_personal_activities,
+        canCreateVisitTerms: result.rows[0].can_create_visit_terms,
+        canCreateCompletionTerms: result.rows[0].can_create_completion_terms,
         pageAccess,
         accessProfiles,
         sessionTimeoutMinutes: timeoutMinutes,

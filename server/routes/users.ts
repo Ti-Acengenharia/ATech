@@ -5,8 +5,10 @@ import { accessProfileKeys, pageAccessKeys, requireAdmin } from '../auth.js'
 import { pool } from '../db.js'
 import type { AccessProfileKey, ManagedUser, UserStatus } from '../domain/user.js'
 import { recordAuditLog } from '../services/audit-log.js'
+import { sendUserInvitationEmail } from '../services/email-notifications.js'
 import { broadcastSyncEvent } from '../services/sync-events.js'
 import { invalidateHomeSummaryCache } from './home.js'
+import { getCvcrmVisitSyncSettings } from '../services/cvcrm-visit-sync.js'
 
 const router = Router()
 
@@ -45,6 +47,8 @@ router.get('/', async (_req, res, next) => {
       last_login_at: Date | null
       can_access_legal_processes: boolean
       can_view_other_personal_activities: boolean
+      can_create_visit_terms: boolean
+      can_create_completion_terms: boolean
       page_access: string[]
       access_profiles: string[]
       has_pin: boolean
@@ -68,7 +72,9 @@ router.get('/', async (_req, res, next) => {
               ), ARRAY[]::varchar[]) AS access_profiles
               , COALESCE((
                 SELECT can_view_others FROM user_personal_activity_permissions p WHERE p.user_id = u.id
-              ), FALSE) AS can_view_other_personal_activities
+              ), FALSE) AS can_view_other_personal_activities,
+              (COALESCE(u.can_create_visit_terms, FALSE) OR u.role = 'admin') AS can_create_visit_terms,
+              (COALESCE(u.can_create_completion_terms, FALSE) OR u.role = 'admin') AS can_create_completion_terms
        FROM users u LEFT JOIN legal_process_access a ON a.user_id = u.id
        ORDER BY CASE u.role WHEN 'admin' THEN 0 ELSE 1 END, u.created_at DESC`,
     )
@@ -89,6 +95,8 @@ router.get('/', async (_req, res, next) => {
         pageAccess: user.role === 'admin' ? [...pageAccessKeys] : user.page_access,
         accessProfiles: validProfiles.length > 0 ? validProfiles : [...accessProfileKeys],
         canViewOtherPersonalActivities: user.can_view_other_personal_activities,
+        canCreateVisitTerms: user.can_create_visit_terms,
+        canCreateCompletionTerms: user.can_create_completion_terms,
         hasPin: user.has_pin,
         hasSignature: user.has_signature,
         isPinLocked: user.is_pin_locked,
@@ -118,8 +126,99 @@ router.get('/audit-logs', async (_req, res, next) => {
        ORDER BY created_at DESC, id DESC
        LIMIT 150`,
     )
+    const rows = result.rows
+    const legacyVisitIds = rows
+      .filter((row) => {
+        if (row.action !== 'ticket_visit_finalized') return false
+        const m = typeof row.metadata === 'string'
+          ? (() => { try { return JSON.parse(row.metadata) } catch { return {} } })()
+          : row.metadata
+        return !m || typeof m !== 'object' || Object.keys(m).length === 0
+      })
+      .map((row) => Number(row.resource_id))
+      .filter((id) => Number.isInteger(id) && id > 0)
+
+    const reconstructedVisitMeta = new Map<string, Record<string, unknown>>()
+    if (legacyVisitIds.length > 0) {
+      const [visitsRes, syncSettings] = await Promise.all([
+        pool.query<{
+          id: string
+          ticket_id: string
+          protocol: string
+          visit_date: string | null
+          finalized_at: string | null
+          cvcrm_declaration_status: string
+          cvcrm_declaration_error: string | null
+          cvcrm_declaration_sent_at: string | null
+          cvcrm_report_status: string
+          cvcrm_report_error: string | null
+          cvcrm_report_sent_at: string | null
+          decl_name: string | null
+          decl_size: number | null
+          rep_name: string | null
+          rep_size: number | null
+        }>(
+          `SELECT v.id::text, v.ticket_id::text, v.protocol, v.visit_date::text, v.finalized_at::text,
+                  v.cvcrm_declaration_status, v.cvcrm_declaration_error, v.cvcrm_declaration_sent_at::text,
+                  v.cvcrm_report_status, v.cvcrm_report_error, v.cvcrm_report_sent_at::text,
+                  da.file_name AS decl_name, da.file_size AS decl_size,
+                  ra.file_name AS rep_name, ra.file_size AS rep_size
+           FROM ticket_visits v
+           LEFT JOIN ticket_attachments da ON da.id = v.declaration_attachment_id
+           LEFT JOIN ticket_attachments ra ON ra.id = v.report_attachment_id
+           WHERE v.id = ANY($1::bigint[])`,
+          [legacyVisitIds],
+        ),
+        getCvcrmVisitSyncSettings(),
+      ])
+
+      const endpoint = env.CVCRM_SUBDOMAIN
+        ? `https://${env.CVCRM_SUBDOMAIN}.cvcrm.com.br/api/v1/relacionamento/atendimentos/mensagem-atendimento`
+        : '/api/v1/relacionamento/atendimentos/mensagem-atendimento'
+
+      for (const v of visitsRes.rows) {
+        const refDate = v.visit_date || v.finalized_at
+        const visitDateBr = refDate
+          ? new Intl.DateTimeFormat('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric' }).format(new Date(refDate))
+          : '—'
+        reconstructedVisitMeta.set(v.id, {
+          reconstructedFromLegacyVisit: true,
+          ticketId: Number(v.ticket_id),
+          protocol: v.protocol,
+          declarationAT001: {
+            status: v.cvcrm_declaration_status,
+            sentAt: v.cvcrm_declaration_sent_at,
+            error: v.cvcrm_declaration_error,
+            endpoint,
+            payload: {
+              idatendimento: Number(v.ticket_id),
+              mensagem: `Prezado(a) cliente,\nSegue Declaração de Visita Técnica realizada em ${visitDateBr}`,
+              cliente_visualiza: syncSettings.declarationVisibility === 'public' ? 'S' : 'N',
+              arquivos: v.decl_name
+                ? [{ nome: v.decl_name, tamanho_bytes: String(v.decl_size ?? 0), tipo: 'application/pdf', base64: `<base64 omitido (${v.decl_size ?? 0} bytes)>` }]
+                : [],
+            },
+          },
+          reportAT002: {
+            status: v.cvcrm_report_status,
+            sentAt: v.cvcrm_report_sent_at,
+            error: v.cvcrm_report_error,
+            endpoint,
+            payload: {
+              idatendimento: Number(v.ticket_id),
+              mensagem: `Segue relatório de vistoria e fotos da visita realizada em ${visitDateBr}`,
+              cliente_visualiza: syncSettings.reportVisibility === 'public' ? 'S' : 'N',
+              arquivos: v.rep_name
+                ? [{ nome: v.rep_name, tamanho_bytes: String(v.rep_size ?? 0), tipo: 'application/pdf', base64: `<base64 omitido (${v.rep_size ?? 0} bytes)>` }]
+                : [],
+            },
+          },
+        })
+      }
+    }
+
     res.json({
-      logs: result.rows.map((row) => {
+      logs: rows.map((row) => {
         let meta = row.metadata
         if (typeof meta === 'string') {
           try {
@@ -128,6 +227,10 @@ router.get('/audit-logs', async (_req, res, next) => {
             meta = { raw: meta }
           }
         }
+        const isEmptyMeta = !meta || (typeof meta === 'object' && Object.keys(meta).length === 0)
+        const finalMeta = isEmptyMeta && row.action === 'ticket_visit_finalized'
+          ? (reconstructedVisitMeta.get(row.resource_id) ?? {})
+          : (meta ?? {})
         return {
           id: row.id,
           actorUserId: row.actor_user_id,
@@ -136,7 +239,7 @@ router.get('/audit-logs', async (_req, res, next) => {
           resourceType: row.resource_type,
           resourceId: row.resource_id,
           summary: row.summary,
-          metadata: meta ?? {},
+          metadata: finalMeta,
           createdAt: row.created_at.toISOString(),
         }
       }),
@@ -213,8 +316,17 @@ router.post('/invitations', async (req, res, next) => {
       metadata: { email: user.email },
     })
 
+    const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin : undefined
+    const inviteMail = await sendUserInvitationEmail({
+      toEmail: user.email,
+      invitedByName: req.session.user!.displayName,
+      appUrl: originHeader,
+    })
+
     void broadcastSyncEvent({ scope: 'users', action: 'invite' })
     res.status(201).json({
+      emailInviteSent: inviteMail.sent,
+      emailInviteError: inviteMail.error ?? null,
       user: {
         id: user.id,
         email: user.email,
@@ -552,6 +664,53 @@ router.patch('/:id/personal-activities-view-access', async (req, res, next) => {
       resourceId: userId.data,
       summary: `Visualização de quadros de outros usuários ${parsed.data.enabled ? 'liberada' : 'removida'} para ${member.rows[0].display_name}`,
       metadata: { enabled: parsed.data.enabled },
+    })
+    void broadcastSyncEvent({ scope: 'users', action: 'update' })
+    res.status(204).end()
+  } catch (error) {
+    next(error)
+  }
+})
+
+router.patch('/:id/term-permissions', async (req, res, next) => {
+  const userId = z.coerce.number().int().positive().safeParse(req.params.id)
+  const parsed = z.object({
+    canCreateVisitTerms: z.boolean().optional(),
+    canCreateCompletionTerms: z.boolean().optional(),
+  }).refine((val) => val.canCreateVisitTerms !== undefined || val.canCreateCompletionTerms !== undefined, {
+    message: 'Informe ao menos uma permissão de termo.',
+  }).safeParse(req.body)
+  if (!userId.success || !parsed.success) {
+    res.status(400).json({ error: 'Permissão de termos inválida.' })
+    return
+  }
+  try {
+    const member = await pool.query<{ id: number; display_name: string; can_create_visit_terms: boolean; can_create_completion_terms: boolean }>(
+      `SELECT id, display_name, can_create_visit_terms, can_create_completion_terms FROM users WHERE id = $1`,
+      [userId.data],
+    )
+    if (!member.rowCount) {
+      res.status(404).json({ error: 'Usuário não encontrado.' })
+      return
+    }
+    const nextVisit = parsed.data.canCreateVisitTerms ?? member.rows[0].can_create_visit_terms
+    const nextCompletion = parsed.data.canCreateCompletionTerms ?? member.rows[0].can_create_completion_terms
+    await pool.query(
+      `UPDATE users
+       SET can_create_visit_terms = $1,
+           can_create_completion_terms = $2,
+           updated_at = now()
+       WHERE id = $3`,
+      [nextVisit, nextCompletion, userId.data],
+    )
+    await recordAuditLog({
+      actorUserId: req.session.user!.id,
+      actorName: req.session.user!.displayName,
+      action: 'user_term_permissions_changed',
+      resourceType: 'user',
+      resourceId: userId.data,
+      summary: `Permissões de termos atualizadas para ${member.rows[0].display_name} (Visita: ${nextVisit ? 'Sim' : 'Não'} | Finalização: ${nextCompletion ? 'Sim' : 'Não'})`,
+      metadata: { canCreateVisitTerms: nextVisit, canCreateCompletionTerms: nextCompletion },
     })
     void broadcastSyncEvent({ scope: 'users', action: 'update' })
     res.status(204).end()

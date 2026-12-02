@@ -26,6 +26,7 @@ import calendarRoutes from './routes/calendar.js'
 import stockUnitsRoutes from './routes/stock-units.js'
 import maintenanceRoutes from './routes/maintenances.js'
 import { runMaintenanceAlerts } from './services/maintenance-alerts.js'
+import { runDailyDeadlineDigests } from './services/email-notifications.js'
 import { cvcrmAutoSyncIsEnabled, cvcrmIsConfigured, syncCvcrmTickets } from './services/cvcrm.js'
 import {
   getCvcrmProgrammingSyncSettings,
@@ -655,7 +656,7 @@ if (cvcrmIsConfigured()) {
       console.error('[CVCRM Programação] Erro na sincronização automática de comentários:', err instanceof Error ? err.message : err)
     }
 
-    // Alerta diário automático de manutenções preventivas próximas do vencimento (08:00)
+    // Alerta diário automático de manutenções preventivas + lembretes de prazos por usuário (08:00)
     if (hour === 8 && minute >= 0 && minute < 5) {
       try {
         const prevMaintAlert = await pool.query<{ val: string }>(
@@ -669,6 +670,15 @@ if (cvcrmIsConfigured()) {
         }
       } catch (err: unknown) {
         console.error('[Manutenções] Erro no disparo automático de alertas por e-mail:', err instanceof Error ? err.message : err)
+      }
+
+      try {
+        const digestRes = await runDailyDeadlineDigests()
+        if (digestRes.sentUsers > 0) {
+          console.log(`[Email] Lembrete diário de prazos enviado para ${digestRes.sentUsers} usuário(s).`)
+        }
+      } catch (err: unknown) {
+        console.error('[Email] Erro no envio diário de lembretes de prazos:', err instanceof Error ? err.message : err)
       }
     }
 

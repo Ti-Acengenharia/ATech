@@ -65,6 +65,8 @@ interface ManagedUser extends SessionUser {
   lastLoginAt: string | null
   canAccessLegalProcesses: boolean
   canViewOtherPersonalActivities: boolean
+  canCreateVisitTerms?: boolean
+  canCreateCompletionTerms?: boolean
   pageAccess: AdminPage[]
   accessProfiles?: AccessProfileKey[]
   hasPin?: boolean
@@ -77,6 +79,8 @@ interface SessionResponse {
   corporateDomain: string
   canAccessLegalProcesses: boolean
   canViewOtherPersonalActivities: boolean
+  canCreateVisitTerms?: boolean
+  canCreateCompletionTerms?: boolean
   pageAccess: AdminPage[]
   accessProfiles?: AccessProfileKey[]
 }
@@ -201,6 +205,8 @@ export default function ATechApp() {
   const [pageAccess, setPageAccess] = useState<AdminPage[]>([])
   const [accessProfiles, setAccessProfiles] = useState<AccessProfileKey[]>(['assistencia_tecnica', 'pos_obra'])
   const [canViewOtherPersonalActivities, setCanViewOtherPersonalActivities] = useState(false)
+  const [canCreateVisitTerms, setCanCreateVisitTerms] = useState(false)
+  const [canCreateCompletionTerms, setCanCreateCompletionTerms] = useState(false)
   const [sessionNotice, setSessionNotice] = useState('')
 
   useEffect(() => {
@@ -211,6 +217,8 @@ export default function ATechApp() {
         setPageAccess(session.pageAccess)
         setAccessProfiles(session.accessProfiles && session.accessProfiles.length > 0 ? session.accessProfiles : ['assistencia_tecnica', 'pos_obra'])
         setCanViewOtherPersonalActivities(session.canViewOtherPersonalActivities)
+        setCanCreateVisitTerms(Boolean(session.canCreateVisitTerms))
+        setCanCreateCompletionTerms(Boolean(session.canCreateCompletionTerms))
       })
       .catch(() => setApiAvailable(false))
       .finally(() => setLoading(false))
@@ -243,6 +251,8 @@ export default function ATechApp() {
             setAccessProfiles(session.accessProfiles)
           }
           setCanViewOtherPersonalActivities(session.canViewOtherPersonalActivities)
+          setCanCreateVisitTerms(Boolean(session.canCreateVisitTerms))
+          setCanCreateCompletionTerms(Boolean(session.canCreateCompletionTerms))
         }
       } catch {
         // apiRequest já dispara atech:session-expired em caso de desconexão ou expiração
@@ -304,6 +314,8 @@ export default function ATechApp() {
       setPageAccess(session.pageAccess)
       setAccessProfiles(session.accessProfiles && session.accessProfiles.length > 0 ? session.accessProfiles : ['assistencia_tecnica', 'pos_obra'])
       setCanViewOtherPersonalActivities(session.canViewOtherPersonalActivities)
+      setCanCreateVisitTerms(Boolean(session.canCreateVisitTerms))
+      setCanCreateCompletionTerms(Boolean(session.canCreateCompletionTerms))
     }} />
     return googleClientId ? <GoogleOAuthProvider clientId={googleClientId}>{login}</GoogleOAuthProvider> : login
   }
@@ -315,6 +327,8 @@ export default function ATechApp() {
       pageAccess={pageAccess}
       accessProfiles={accessProfiles}
       canViewOtherPersonalActivities={canViewOtherPersonalActivities}
+      canCreateVisitTerms={canCreateVisitTerms}
+      canCreateCompletionTerms={canCreateCompletionTerms}
       onSignOut={signOut}
       onUserUpdated={(displayName) => setUser((current) => current ? { ...current, displayName } : current)}
       onAccessProfilesUpdated={setAccessProfiles}
@@ -617,6 +631,8 @@ function AdminScreen({
   pageAccess,
   accessProfiles,
   canViewOtherPersonalActivities,
+  canCreateVisitTerms,
+  canCreateCompletionTerms,
   onSignOut,
   onUserUpdated,
   onAccessProfilesUpdated,
@@ -626,6 +642,8 @@ function AdminScreen({
   pageAccess: AdminPage[]
   accessProfiles: AccessProfileKey[]
   canViewOtherPersonalActivities: boolean
+  canCreateVisitTerms: boolean
+  canCreateCompletionTerms: boolean
   onSignOut: () => void
   onUserUpdated: (displayName: string) => void
   onAccessProfilesUpdated: (profiles: AccessProfileKey[]) => void
@@ -1008,7 +1026,7 @@ function AdminScreen({
     setSubmitting(true)
     setNotice(null)
     try {
-      await apiRequest('/api/users/invitations', {
+      const res = await apiRequest<{ emailInviteSent?: boolean; emailInviteError?: string | null }>('/api/users/invitations', {
         method: 'POST',
         body: JSON.stringify({
           email: inviteEmail,
@@ -1017,7 +1035,12 @@ function AdminScreen({
       })
       setInviteEmail('')
       setInviteProfiles(['assistencia_tecnica'])
-      setNotice({ kind: 'success', text: 'Convite criado. A pessoa já pode entrar com a conta Google corporativa.' })
+      setNotice({
+        kind: 'success',
+        text: res.emailInviteSent
+          ? 'Convite criado e enviado por e-mail! A pessoa já pode entrar com a conta Google corporativa.'
+          : 'Convite criado. A pessoa já pode entrar com a conta Google corporativa.',
+      })
       await loadUsers()
     } catch (error) {
       setNotice({ kind: 'error', text: error instanceof Error ? error.message : 'Não foi possível criar o convite.' })
@@ -1146,6 +1169,29 @@ function AdminScreen({
       setNotice({ kind: 'success', text: `Visualização de outros quadros ${enabled ? 'liberada' : 'removida'} para ${member.displayName}.` })
     } catch (error) {
       setNotice({ kind: 'error', text: error instanceof Error ? error.message : 'Não foi possível atualizar a permissão dos quadros.' })
+    }
+  }
+
+  async function changeTermPermission(
+    member: ManagedUser,
+    field: 'canCreateVisitTerms' | 'canCreateCompletionTerms',
+    enabled: boolean,
+  ) {
+    setNotice(null)
+    try {
+      await apiRequest(`/api/users/${member.id}/term-permissions`, {
+        method: 'PATCH',
+        body: JSON.stringify({ [field]: enabled }),
+      })
+      setUsers((current) => current.map((entry) => entry.id === member.id
+        ? { ...entry, [field]: enabled }
+        : entry))
+      const logsResult = await apiRequest<{ logs: AuditLogEntry[] }>('/api/users/audit-logs').catch(() => null)
+      if (logsResult) setAuditLogs(logsResult.logs)
+      const label = field === 'canCreateVisitTerms' ? 'Termos de Visita' : 'Termos de Finalização'
+      setNotice({ kind: 'success', text: `Permissão de ${label} ${enabled ? 'liberada' : 'removida'} para ${member.displayName}.` })
+    } catch (error) {
+      setNotice({ kind: 'error', text: error instanceof Error ? error.message : 'Não foi possível atualizar a permissão de termos.' })
     }
   }
 
@@ -1697,6 +1743,8 @@ function AdminScreen({
           ) : page === 'tickets' && canAccessPage('tickets') ? (
             <TicketBoardPage
               canManageIntegration={user.role === 'admin'}
+              canCreateVisitTerms={user.role === 'admin' || canCreateVisitTerms}
+              canCreateCompletionTerms={user.role === 'admin' || canCreateCompletionTerms}
               onOpenValidation={user.role === 'admin' ? () => setPage('api-validation') : undefined}
               currentUser={{ id: user.id, role: user.role, displayName: user.displayName }}
               initialTicketId={initialTicketId}
@@ -2286,6 +2334,24 @@ function AdminScreen({
                     onChange={(event) => void changePersonalActivitiesViewAccess(permissionsModalMember, event.target.checked)}
                   />
                   <span>Selecionar quadro de outra pessoa (Minhas atividades)</span>
+                </label>
+                <label className={`user-permission-check-card ${permissionsModalMember.canCreateVisitTerms ? 'is-checked' : ''}`}>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(permissionsModalMember.canCreateVisitTerms)}
+                    disabled={permissionsModalMember.status === 'suspended'}
+                    onChange={(event) => void changeTermPermission(permissionsModalMember, 'canCreateVisitTerms', event.target.checked)}
+                  />
+                  <span>Emitir e assinar Termos de Visita Técnica (AT001/AT002)</span>
+                </label>
+                <label className={`user-permission-check-card ${permissionsModalMember.canCreateCompletionTerms ? 'is-checked' : ''}`}>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(permissionsModalMember.canCreateCompletionTerms)}
+                    disabled={permissionsModalMember.status === 'suspended'}
+                    onChange={(event) => void changeTermPermission(permissionsModalMember, 'canCreateCompletionTerms', event.target.checked)}
+                  />
+                  <span>Emitir e assinar Termos de Finalização (AT003)</span>
                 </label>
               </section>
             </div>

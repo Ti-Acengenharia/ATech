@@ -9,6 +9,7 @@ import { broadcastSyncEvent } from '../services/sync-events.js'
 import { detectBinaryMimeType } from '../services/file-validation.js'
 import { decryptPersonalData, isPersonalDataEncryptionConfigured } from '../services/personal-data.js'
 import { getCvcrmVisitSyncSettings, sendCvcrmVisitDocumentComment } from '../services/cvcrm-visit-sync.js'
+import { notifySignedTermByEmail } from '../services/email-notifications.js'
 
 const router = Router()
 
@@ -147,7 +148,20 @@ router.get('/:ticketId/visits', async (req, res, next) => {
   }
 })
 
+async function hasVisitTermPermission(userId: number, role: string): Promise<boolean> {
+  if (role === 'admin') return true
+  const res = await pool.query<{ allowed: boolean }>(
+    `SELECT COALESCE(can_create_visit_terms, FALSE) AS allowed FROM users WHERE id = $1 AND status = 'active'`,
+    [userId],
+  )
+  return Boolean(res.rows[0]?.allowed)
+}
+
 router.post('/:ticketId/visits/draft', async (req, res, next) => {
+  if (!(await hasVisitTermPermission(req.session.user!.id, req.session.user!.role))) {
+    res.status(403).json({ error: 'Você não tem permissão para emitir ou assinar Termos de Visita Técnica.' })
+    return
+  }
   const ticketId = idSchema.safeParse(req.params.ticketId)
   if (!ticketId.success) {
     res.status(400).json({ error: 'Identificador de chamado inválido.' })
@@ -199,6 +213,10 @@ router.post('/:ticketId/visits/draft', async (req, res, next) => {
 })
 
 router.put('/:ticketId/visits/:visitId/draft', async (req, res, next) => {
+  if (!(await hasVisitTermPermission(req.session.user!.id, req.session.user!.role))) {
+    res.status(403).json({ error: 'Você não tem permissão para emitir ou editar Termos de Visita Técnica.' })
+    return
+  }
   const ticketId = idSchema.safeParse(req.params.ticketId)
   const visitId = idSchema.safeParse(req.params.visitId)
   const parsed = draftPayloadSchema.safeParse(req.body)
@@ -280,6 +298,10 @@ router.delete('/:ticketId/visits/:visitId', async (req, res, next) => {
 })
 
 router.post('/:ticketId/visits/:visitId/finalize', async (req, res, next) => {
+  if (!(await hasVisitTermPermission(req.session.user!.id, req.session.user!.role))) {
+    res.status(403).json({ error: 'Você não tem permissão para finalizar ou assinar Termos de Visita Técnica.' })
+    return
+  }
   const ticketId = idSchema.safeParse(req.params.ticketId)
   const visitId = idSchema.safeParse(req.params.visitId)
   const parsed = finalizePayloadSchema.safeParse(req.body)
@@ -440,38 +462,81 @@ router.post('/:ticketId/visits/:visitId/finalize', async (req, res, next) => {
     let reportStatus = 'disabled'
     let reportError: string | null = null
     let reportSentAt: Date | null = null
+    let cvcrmAuditMetadata: Record<string, unknown> = {}
 
     if (syncSettings.enabled) {
+      let declReceipt: Record<string, unknown> | null = null
+      let reportReceipt: Record<string, unknown> | null = null
+      const declMessage = `Prezado(a) cliente,\nSegue Declaração de Visita Técnica realizada em ${visitDateBr}`
+      const reportMessage = `Segue relatório de vistoria e fotos da visita realizada em ${visitDateBr}`
+
       try {
-        await sendCvcrmVisitDocumentComment({
+        const receipt = await sendCvcrmVisitDocumentComment({
           ticketId: ticketId.data,
           protocol,
-          message: `Prezado(a) cliente,\nSegue Declaração de Visita Técnica realizada em ${visitDateBr}`,
+          message: declMessage,
           isPublic: syncSettings.declarationVisibility === 'public',
           fileName: declFileName,
           fileBuffer: declarationBuffer,
         })
         declStatus = 'sent'
         declSentAt = new Date()
+        declReceipt = { ...receipt, status: 'sent' }
       } catch (err) {
         declStatus = 'failed'
         declError = err instanceof Error ? err.message : 'Erro ao enviar Declaração ao CVCRM.'
+        declReceipt = {
+          status: 'failed',
+          error: declError,
+          payload: {
+            idatendimento: Number(ticketId.data),
+            mensagem: declMessage,
+            cliente_visualiza: syncSettings.declarationVisibility === 'public' ? 'S' : 'N',
+            arquivos: [{ nome: declFileName, tamanho_bytes: String(declarationBuffer.length), tipo: 'application/pdf', base64: `<base64 omitido (${declarationBuffer.length} bytes)>` }],
+          },
+        }
       }
 
       try {
-        await sendCvcrmVisitDocumentComment({
+        const receipt = await sendCvcrmVisitDocumentComment({
           ticketId: ticketId.data,
           protocol,
-          message: `Segue relatório de vistoria e fotos da visita realizada em ${visitDateBr}`,
+          message: reportMessage,
           isPublic: syncSettings.reportVisibility === 'public',
           fileName: reportFileName,
           fileBuffer: reportBuffer,
         })
         reportStatus = 'sent'
         reportSentAt = new Date()
+        reportReceipt = { ...receipt, status: 'sent' }
       } catch (err) {
         reportStatus = 'failed'
         reportError = err instanceof Error ? err.message : 'Erro ao enviar Relatório ao CVCRM.'
+        reportReceipt = {
+          status: 'failed',
+          error: reportError,
+          payload: {
+            idatendimento: Number(ticketId.data),
+            mensagem: reportMessage,
+            cliente_visualiza: syncSettings.reportVisibility === 'public' ? 'S' : 'N',
+            arquivos: [{ nome: reportFileName, tamanho_bytes: String(reportBuffer.length), tipo: 'application/pdf', base64: `<base64 omitido (${reportBuffer.length} bytes)>` }],
+          },
+        }
+      }
+      cvcrmAuditMetadata = {
+        ticketId: ticketId.data,
+        protocol,
+        autoSyncEnabled: true,
+        declarationAT001: declReceipt,
+        reportAT002: reportReceipt,
+      }
+    } else {
+      cvcrmAuditMetadata = {
+        ticketId: ticketId.data,
+        protocol,
+        autoSyncEnabled: false,
+        declarationAT001: { status: 'skipped' },
+        reportAT002: { status: 'skipped' },
       }
     }
 
@@ -498,9 +563,24 @@ router.post('/:ticketId/visits/:visitId/finalize', async (req, res, next) => {
       resourceType: 'ticket_visit',
       resourceId: String(visitId.data),
       summary: `Finalizou visita técnica do chamado #${protocol} (AT001: ${declStatus}, AT002: ${reportStatus}).`,
+      metadata: cvcrmAuditMetadata,
     })
 
     broadcastSyncEvent({ scope: 'tickets', action: 'visit_finalized', entityId: ticketId.data })
+    void notifySignedTermByEmail({
+      ticketId: ticketId.data,
+      protocol,
+      termType: 'visit',
+      signedDateBr: new Intl.DateTimeFormat('pt-BR', {
+        timeZone: APP_TIMEZONE,
+        day: '2-digit',
+        month: '2-digit',
+        year: 'numeric',
+      }).format(new Date()),
+      actorName: user.displayName,
+      clientName: parsed.data.clientName,
+      appUrl: typeof req.headers.origin === 'string' ? req.headers.origin : undefined,
+    })
     res.status(201).json({ visit: mapVisitRow(finalizedVisit) })
   } catch (error) {
     next(error)
@@ -508,6 +588,10 @@ router.post('/:ticketId/visits/:visitId/finalize', async (req, res, next) => {
 })
 
 router.post('/:ticketId/visits/:visitId/retry-cvcrm', async (req, res, next) => {
+  if (!(await hasVisitTermPermission(req.session.user!.id, req.session.user!.role))) {
+    res.status(403).json({ error: 'Você não tem permissão para reenviar Termos de Visita Técnica.' })
+    return
+  }
   const ticketId = idSchema.safeParse(req.params.ticketId)
   const visitId = idSchema.safeParse(req.params.visitId)
   if (!ticketId.success || !visitId.success) {

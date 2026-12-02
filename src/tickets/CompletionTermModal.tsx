@@ -20,6 +20,9 @@ import { createCompletionTermPdf } from './completion-term-pdf'
 export interface CompletionTermSaveResult {
   cvcrmStatus?: 'sent' | 'error'
   cvcrmError?: string | null
+  photosCvcrmStatus?: 'sent' | 'skipped' | 'error'
+  photosSentCount?: number
+  photosCvcrmError?: string | null
 }
 
 function localDate() {
@@ -608,6 +611,15 @@ export default function CompletionTermModal({
             ) : cvcrmResult?.cvcrmStatus === 'error' ? (
               <p className="form-error" role="alert" style={{ marginTop: '6px' }}>
                 O termo foi salvo no ATech, mas houve falha ao enviar ao CVCRM: {cvcrmResult.cvcrmError}
+              </p>
+            ) : null}
+            {cvcrmResult?.photosCvcrmStatus === 'sent' && (cvcrmResult.photosSentCount ?? 0) > 0 ? (
+              <p style={{ color: '#15803d', fontWeight: 600, marginTop: '4px' }}>
+                + {cvcrmResult.photosSentCount} foto(s) de execução/finalização enviadas em comentário separado ao CVCRM!
+              </p>
+            ) : cvcrmResult?.photosCvcrmStatus === 'error' ? (
+              <p className="form-error" role="alert" style={{ marginTop: '6px' }}>
+                Houve falha ao enviar as fotos de execução ao CVCRM: {cvcrmResult.photosCvcrmError}
               </p>
             ) : null}
             <div style={{ display: 'flex', gap: '10px', marginTop: '14px', flexWrap: 'wrap', justifyContent: 'center' }}>

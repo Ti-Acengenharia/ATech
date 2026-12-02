@@ -376,6 +376,7 @@ const cvcrmVisitSyncSettingsSchema = z.object({
   declarationVisibility: z.enum(['private', 'public']),
   reportVisibility: z.enum(['private', 'public']),
   completionTermVisibility: z.enum(['private', 'public']).default('private'),
+  executionPhotosVisibility: z.enum(['private', 'public']).default('private'),
 })
 
 router.put('/cvcrm-visit-sync', requireAdmin, async (req, res, next) => {

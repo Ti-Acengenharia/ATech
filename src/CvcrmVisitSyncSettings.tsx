@@ -10,6 +10,7 @@ interface CvcrmVisitSyncSettingsData {
   declarationVisibility: VisitDocumentVisibility
   reportVisibility: VisitDocumentVisibility
   completionTermVisibility: VisitDocumentVisibility
+  executionPhotosVisibility: VisitDocumentVisibility
 }
 
 export default function CvcrmVisitSyncSettings() {
@@ -58,6 +59,7 @@ export default function CvcrmVisitSyncSettings() {
         declarationVisibility: updated.declarationVisibility,
         reportVisibility: updated.reportVisibility,
         completionTermVisibility: updated.completionTermVisibility ?? 'private',
+        executionPhotosVisibility: updated.executionPhotosVisibility ?? 'private',
       })
       setFeedback({ kind: 'success', text: successMessage })
     } catch (err) {
@@ -184,6 +186,22 @@ export default function CvcrmVisitSyncSettings() {
                 onChange={(e) =>
                   setData((prev) =>
                     prev ? { ...prev, completionTermVisibility: e.target.value === 'public' ? 'public' : 'private' } : prev,
+                  )
+                }
+              >
+                <option value="private">Privado (Interno)</option>
+                <option value="public">Público (Cliente vê)</option>
+              </select>
+            </label>
+
+            <label className="ticket-form-field" style={{ margin: 0 }}>
+              <span>Fotos de Execução / Finalização</span>
+              <select
+                value={data.executionPhotosVisibility ?? 'private'}
+                disabled={saving}
+                onChange={(e) =>
+                  setData((prev) =>
+                    prev ? { ...prev, executionPhotosVisibility: e.target.value === 'public' ? 'public' : 'private' } : prev,
                   )
                 }
               >

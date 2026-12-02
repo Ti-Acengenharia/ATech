@@ -1,14 +1,28 @@
 import { Router } from 'express'
 import bcrypt from 'bcryptjs'
 import { z } from 'zod'
-import { requireAuth } from '../auth.js'
+import { requireAuth, pageAccessKeys } from '../auth.js'
 import { pool } from '../db.js'
+import {
+  isEmailDeliveryConfigured,
+  normalizeEmailPreferences,
+} from '../services/email-notifications.js'
 import { decryptPersonalData, encryptPersonalData, isPersonalDataEncryptionConfigured } from '../services/personal-data.js'
 
 const router = Router()
 const profileSchema = z.object({
   displayName: z.string().trim().min(1).max(120),
   jobTitle: z.string().trim().max(120),
+})
+const emailPreferencesSchema = z.object({
+  ticketMentions: z.boolean(),
+  legalMentions: z.boolean(),
+  taskDeadlines: z.boolean(),
+  legalDeadlines: z.boolean(),
+  maintenanceAlerts: z.boolean(),
+  stockUnitUpdates: z.boolean(),
+  signedTerms: z.boolean(),
+  deadlineLeadDays: z.coerce.number().int().min(1).max(30),
 })
 const pinSchema = z.string().regex(/^\d{6,12}$/, 'O PIN deve conter de 6 a 12 números.')
 const unlockSchema = z.object({ pin: pinSchema })
@@ -24,29 +38,70 @@ router.use(requireAuth)
 
 router.get('/', async (req, res, next) => {
   try {
-    const result = await pool.query<{
-      display_name: string
-      job_title: string
-      has_signature: boolean
-      has_pin: boolean
-    }>(
-      `SELECT display_name, job_title,
-              signature_data_ciphertext IS NOT NULL AS has_signature,
-              signature_pin_hash IS NOT NULL AS has_pin
-       FROM users WHERE id = $1 AND status = 'active'`,
-      [req.session.user!.id],
-    )
+    const [result, deliveryStatus] = await Promise.all([
+      pool.query<{
+        email: string
+        role: 'admin' | 'member'
+        display_name: string
+        job_title: string
+        has_signature: boolean
+        has_pin: boolean
+        email_notification_preferences: unknown
+        page_access: string[]
+      }>(
+        `SELECT u.email, u.role, u.display_name, u.job_title,
+                u.signature_data_ciphertext IS NOT NULL AS has_signature,
+                u.signature_pin_hash IS NOT NULL AS has_pin,
+                u.email_notification_preferences,
+                COALESCE((
+                  SELECT array_agg(p.page_key ORDER BY p.page_key)
+                  FROM user_page_access p WHERE p.user_id = u.id
+                ), ARRAY[]::varchar[]) AS page_access
+         FROM users u WHERE u.id = $1 AND u.status = 'active'`,
+        [req.session.user!.id],
+      ),
+      isEmailDeliveryConfigured(),
+    ])
     const profile = result.rows[0]
     if (!profile) {
       res.status(404).json({ error: 'Perfil não encontrado.' })
       return
     }
     res.json({
+      email: profile.email,
       displayName: profile.display_name,
       jobTitle: profile.job_title,
       hasSignature: profile.has_signature,
       hasPin: profile.has_pin,
+      emailPreferences: normalizeEmailPreferences(profile.email_notification_preferences),
+      emailDeliveryConfigured: deliveryStatus.configured,
+      pageAccess: profile.role === 'admin' ? [...pageAccessKeys] : profile.page_access,
     })
+  } catch (error) {
+    next(error)
+  }
+})
+
+router.patch('/email-preferences', async (req, res, next) => {
+  const parsed = emailPreferencesSchema.safeParse(req.body)
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Preferências de e-mail inválidas.' })
+    return
+  }
+  try {
+    const normalized = normalizeEmailPreferences(parsed.data)
+    const result = await pool.query<{ id: number }>(
+      `UPDATE users
+       SET email_notification_preferences = $1::jsonb, updated_at = now()
+       WHERE id = $2 AND status = 'active'
+       RETURNING id`,
+      [JSON.stringify(normalized), req.session.user!.id],
+    )
+    if (!result.rowCount) {
+      res.status(404).json({ error: 'Perfil não encontrado.' })
+      return
+    }
+    res.json({ emailPreferences: normalized })
   } catch (error) {
     next(error)
   }
