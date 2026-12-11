@@ -241,7 +241,7 @@ export default function LegalProcessesPage({
   const [processNumberFilter, setProcessNumberFilter] = useState('')
   const [statusFilter, setStatusFilter] = useState('')
   const [enterpriseFilter, setEnterpriseFilter] = useState('')
-  const [tagFilter, setTagFilter] = useState('')
+  const [tagFilter, setTagFilter] = useState<string[]>([])
   const [assigneeFilter, setAssigneeFilter] = useState('')
   const [claimantFilter, setClaimantFilter] = useState('')
   const [valueFilter, setValueFilter] = useState<'all' | 'with_value' | 'without_value'>('all')
@@ -480,6 +480,13 @@ export default function LegalProcessesPage({
       .sort((a, b) => a.localeCompare(b, 'pt-BR')),
   [processes])
 
+  const legalTagFilterOptions = useMemo(() => [
+    { value: '__no_tags__', label: 'Sem tags' },
+    ...[...legalTags]
+      .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'))
+      .map((tag) => ({ value: String(tag.id), label: tag.name })),
+  ], [legalTags])
+
   const filtered = useMemo(() => {
     const normalizedQuery = query.trim().toLocaleLowerCase('pt-BR')
     const normalizedProcessNumber = processNumberFilter.trim().toLocaleLowerCase('pt-BR')
@@ -487,7 +494,12 @@ export default function LegalProcessesPage({
       if (process.is_demo) return false
       if (statusFilter && String(process.status_id) !== statusFilter) return false
       if (enterpriseFilter && process.enterprise_key !== enterpriseFilter) return false
-      if (tagFilter && !process.tags.some((tag) => String(tag.id) === tagFilter)) return false
+      if (tagFilter.length > 0) {
+        const processTagIds = (process.tags ?? []).map((tag) => String(tag.id))
+        const matchesNoTags = tagFilter.includes('__no_tags__') && processTagIds.length === 0
+        const matchesSelected = processTagIds.some((id) => tagFilter.includes(id))
+        if (!matchesNoTags && !matchesSelected) return false
+      }
       if (assigneeFilter && !process.assignees.some((assignee) => String(assignee.id) === assigneeFilter)) return false
       if (claimantFilter && process.claimant !== claimantFilter) return false
       if (valueFilter === 'with_value' && process.case_value === null) return false
@@ -536,7 +548,7 @@ export default function LegalProcessesPage({
     }
   }
 
-  const legalListKey = `${query}|${processNumberFilter}|${statusFilter}|${enterpriseFilter}|${tagFilter}|${assigneeFilter}|${claimantFilter}|${valueFilter}|${archiveFilter}|${listSortField}|${listSortDirection}`
+  const legalListKey = `${query}|${processNumberFilter}|${statusFilter}|${enterpriseFilter}|${tagFilter.join(',')}|${assigneeFilter}|${claimantFilter}|${valueFilter}|${archiveFilter}|${listSortField}|${listSortDirection}`
   const legalListPageCount = Math.max(1, Math.ceil(sortedProcesses.length / listPageSize))
   const legalListPage = legalListPageState.key === legalListKey ? Math.min(legalListPageState.page, legalListPageCount) : 1
   const pagedProcesses = useMemo(
@@ -544,7 +556,7 @@ export default function LegalProcessesPage({
     [sortedProcesses, legalListPage],
   )
 
-  const paginationKey = `${query}|${processNumberFilter}|${statusFilter}|${enterpriseFilter}|${tagFilter}|${assigneeFilter}|${claimantFilter}|${valueFilter}|${archiveFilter}`
+  const paginationKey = `${query}|${processNumberFilter}|${statusFilter}|${enterpriseFilter}|${tagFilter.join(',')}|${assigneeFilter}|${claimantFilter}|${valueFilter}|${archiveFilter}`
   const visibleProcessCounts = processPagination.key === paginationKey ? processPagination.counts : {}
 
   function loadMoreProcesses(statusKey: string, currentCount: number) {
@@ -748,7 +760,7 @@ export default function LegalProcessesPage({
           distributionDate: job.draft.distributionDate || null,
           children: job.draft.children
             .filter((child) => child.processNumber.trim() && child.description.trim())
-            .map((child) => ({ ...child, processNumber: formatCnjProcessNumber(child.processNumber).trim() })),
+            .map((child) => ({ ...child, processNumber: child.processNumber.trim() })),
           items: job.draft.items.filter((item) => item.title.trim()),
         }
         setAutoSaveState('saving')
@@ -1251,7 +1263,7 @@ export default function LegalProcessesPage({
     processNumberFilter,
     statusFilter,
     enterpriseFilter,
-    tagFilter,
+    ...tagFilter,
     assigneeFilter,
     claimantFilter,
     valueFilter !== 'all' ? valueFilter : '',
@@ -1263,7 +1275,7 @@ export default function LegalProcessesPage({
     setProcessNumberFilter('')
     setStatusFilter('')
     setEnterpriseFilter('')
-    setTagFilter('')
+    setTagFilter([])
     setAssigneeFilter('')
     setClaimantFilter('')
     setValueFilter('all')
@@ -1516,13 +1528,14 @@ export default function LegalProcessesPage({
                   <option value="without_value">Sem valor informado</option>
                 </select>
               </label>
-              <label className="legal-filter-item">
-                <span>Tag jurídica</span>
-                <select value={tagFilter} onChange={(event) => setTagFilter(event.target.value)}>
-                  <option value="">Todas as tags</option>
-                  {legalTags.map((tag) => <option key={tag.id} value={tag.id}>{tag.name}</option>)}
-                </select>
-              </label>
+              <div className="legal-filter-item">
+                <SearchableMultiSelect
+                  label="Tags jurídicas"
+                  options={legalTagFilterOptions}
+                  value={tagFilter}
+                  onChange={setTagFilter}
+                />
+              </div>
               {/* F1: Filtro de Arquivamento */}
               <label className="legal-filter-item">
                 <span>Status de arquivamento</span>
@@ -2487,10 +2500,10 @@ export default function LegalProcessesPage({
                               value={child.processNumber}
                               onChange={(event) => setDraft({
                                 ...draft,
-                                children: draft.children.map((entry, i) => (i === index ? { ...entry, processNumber: formatCnjProcessNumber(event.target.value) } : entry)),
+                                children: draft.children.map((entry, i) => (i === index ? { ...entry, processNumber: event.target.value } : entry)),
                               })}
-                              placeholder="0000000-00.0000.0.00.0000"
-                              maxLength={25}
+                              placeholder="Número do processo (CNJ ou número normal)"
+                              maxLength={100}
                               required
                             />
                             <button type="button" className="icon-button" aria-label="Remover processo filho" onClick={() => setDraft({ ...draft, children: draft.children.filter((_, i) => i !== index) })}>

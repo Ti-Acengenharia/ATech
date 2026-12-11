@@ -9,6 +9,7 @@ const SETTING_KEY = 'cvcrm_programming_comment_sync'
 export interface CvcrmProgrammingSyncSettings {
   enabled: boolean
   dispatchTime: string // HH:MM (ex: "17:40")
+  syncFromDate: string | null // YYYY-MM-DD — ignora programações anteriores a esta data
   lastRunAt: string | null
   lastRunDate: string | null
   lastRunTrigger: 'auto' | 'manual' | null
@@ -21,6 +22,7 @@ export interface CvcrmProgrammingSyncSettings {
 const DEFAULT_SETTINGS: CvcrmProgrammingSyncSettings = {
   enabled: true,
   dispatchTime: '17:40',
+  syncFromDate: null,
   lastRunAt: null,
   lastRunDate: null,
   lastRunTrigger: null,
@@ -229,15 +231,7 @@ async function ensureHistoricalBaseline(): Promise<void> {
   }
 }
 
-export async function getCvcrmProgrammingSyncSettings(): Promise<
-  CvcrmProgrammingSyncSettings & {
-    cvcrmConfigured: boolean
-    pendingTicketsCount: number
-    pendingItemsCount: number
-  }
-> {
-  await ensureHistoricalBaseline()
-
+async function loadStoredSettings(): Promise<CvcrmProgrammingSyncSettings> {
   let stored: Partial<CvcrmProgrammingSyncSettings> = {}
   try {
     const res = await pool.query<{ setting_value: Partial<CvcrmProgrammingSyncSettings> }>(
@@ -251,12 +245,18 @@ export async function getCvcrmProgrammingSyncSettings(): Promise<
     // ignore
   }
 
-  const settings: CvcrmProgrammingSyncSettings = {
+  const syncFromDate =
+    typeof stored.syncFromDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(stored.syncFromDate)
+      ? stored.syncFromDate
+      : null
+
+  return {
     enabled: typeof stored.enabled === 'boolean' ? stored.enabled : DEFAULT_SETTINGS.enabled,
     dispatchTime:
       typeof stored.dispatchTime === 'string' && /^\d{2}:\d{2}$/.test(stored.dispatchTime)
         ? stored.dispatchTime
         : DEFAULT_SETTINGS.dispatchTime,
+    syncFromDate,
     lastRunAt: stored.lastRunAt ?? null,
     lastRunDate: stored.lastRunDate ?? null,
     lastRunTrigger: stored.lastRunTrigger ?? null,
@@ -265,8 +265,22 @@ export async function getCvcrmProgrammingSyncSettings(): Promise<
     lastRunItemsCount: Number(stored.lastRunItemsCount ?? 0),
     lastRunMessage: stored.lastRunMessage ?? null,
   }
+}
 
-  const pending = await collectPendingProgrammingByTicket()
+export async function getCvcrmProgrammingSyncSettings(): Promise<
+  CvcrmProgrammingSyncSettings & {
+    cvcrmConfigured: boolean
+    pendingTicketsCount: number
+    pendingItemsCount: number
+    ignoredBeforeCutoffCount: number
+  }
+> {
+  await ensureHistoricalBaseline()
+  const settings = await loadStoredSettings()
+
+  const { byTicket: pending, ignoredBeforeCutoffCount } = await collectPendingProgrammingByTicket(
+    settings.syncFromDate,
+  )
   const pendingTicketsCount = pending.size
   let pendingItemsCount = 0
   for (const list of pending.values()) {
@@ -278,19 +292,28 @@ export async function getCvcrmProgrammingSyncSettings(): Promise<
     cvcrmConfigured: Boolean(env.CVCRM_SUBDOMAIN && env.CVCRM_API_EMAIL && env.CVCRM_API_TOKEN),
     pendingTicketsCount,
     pendingItemsCount,
+    ignoredBeforeCutoffCount,
   }
 }
 
 export async function saveCvcrmProgrammingSyncSettings(
-  input: { enabled?: boolean; dispatchTime?: string },
+  input: { enabled?: boolean; dispatchTime?: string; syncFromDate?: string | null },
   userId?: number,
 ) {
-  const current = await getCvcrmProgrammingSyncSettings()
+  const current = await loadStoredSettings()
   const nextEnabled = input.enabled !== undefined ? input.enabled : current.enabled
   const nextTime =
     input.dispatchTime && /^\d{2}:\d{2}$/.test(input.dispatchTime)
       ? input.dispatchTime
       : current.dispatchTime
+  const nextSyncFromDate =
+    input.syncFromDate === undefined
+      ? current.syncFromDate
+      : input.syncFromDate === null || input.syncFromDate === ''
+        ? null
+        : /^\d{4}-\d{2}-\d{2}$/.test(input.syncFromDate)
+          ? input.syncFromDate
+          : current.syncFromDate
 
   // Se o administrador mudou o horário de disparo, permite que o novo horário dispare ainda hoje caso seja futuro
   const nextLastRunDate = nextTime !== current.dispatchTime ? null : current.lastRunDate
@@ -298,6 +321,7 @@ export async function saveCvcrmProgrammingSyncSettings(
   const toSave: CvcrmProgrammingSyncSettings = {
     enabled: nextEnabled,
     dispatchTime: nextTime,
+    syncFromDate: nextSyncFromDate,
     lastRunAt: current.lastRunAt,
     lastRunDate: nextLastRunDate,
     lastRunTrigger: current.lastRunTrigger,
@@ -319,6 +343,47 @@ export async function saveCvcrmProgrammingSyncSettings(
   return getCvcrmProgrammingSyncSettings()
 }
 
+/**
+ * Marca todas as programações pendentes atuais (ou apenas anteriores a uma data)
+ * como já consolidadas no baseline, sem enviar comentários ao CVCRM.
+ */
+export async function clearPendingCvcrmProgrammingQueue(options?: {
+  beforeDate?: string | null
+}): Promise<{ clearedTicketsCount: number; clearedItemsCount: number }> {
+  await ensureHistoricalBaseline()
+  const { byTicket } = await collectPendingProgrammingByTicket(null)
+  const beforeDate =
+    options?.beforeDate && /^\d{4}-\d{2}-\d{2}$/.test(options.beforeDate) ? options.beforeDate : null
+
+  const clearedTickets = new Set<string>()
+  let clearedItemsCount = 0
+
+  for (const [ticketId, group] of byTicket.entries()) {
+    for (const item of group.items) {
+      if (beforeDate && item.currentSnap.date >= beforeDate) {
+        continue
+      }
+      await pool.query(
+        `UPDATE ticket_programming
+         SET cvcrm_synced_hash = $1,
+             cvcrm_synced_snapshot = $2::jsonb
+         WHERE id = $3`,
+        [item.currentHash, JSON.stringify(item.currentSnap), item.row.id],
+      )
+      clearedTickets.add(ticketId)
+      clearedItemsCount += 1
+    }
+  }
+
+  void broadcastSyncEvent({ scope: 'settings', action: 'cvcrm_programming_sync_cleared' })
+  void broadcastSyncEvent({ scope: 'programming', action: 'cvcrm_programming_sync_cleared' })
+
+  return {
+    clearedTicketsCount: clearedTickets.size,
+    clearedItemsCount,
+  }
+}
+
 interface PendingTicketItem {
   row: RawProgrammingRow
   currentSnap: ProgrammingSyncSnapshot
@@ -326,9 +391,12 @@ interface PendingTicketItem {
   previousSnap: ProgrammingSyncSnapshot | null
 }
 
-async function collectPendingProgrammingByTicket(): Promise<
-  Map<string, { ticketId: string; protocol: string; items: PendingTicketItem[] }>
-> {
+async function collectPendingProgrammingByTicket(
+  syncFromDate: string | null = null,
+): Promise<{
+  byTicket: Map<string, { ticketId: string; protocol: string; items: PendingTicketItem[] }>
+  ignoredBeforeCutoffCount: number
+}> {
   await ensureHistoricalBaseline()
 
   const res = await pool.query<RawProgrammingRow>(
@@ -352,12 +420,18 @@ async function collectPendingProgrammingByTicket(): Promise<
   )
 
   const byTicket = new Map<string, { ticketId: string; protocol: string; items: PendingTicketItem[] }>()
+  let ignoredBeforeCutoffCount = 0
 
   for (const row of res.rows) {
     const currentSnap = buildSnapshot(row)
     const currentHash = computeSnapshotHash(currentSnap)
 
     if (row.cvcrm_synced_hash === currentHash) {
+      continue
+    }
+
+    if (syncFromDate && currentSnap.date < syncFromDate) {
+      ignoredBeforeCutoffCount += 1
       continue
     }
 
@@ -377,7 +451,7 @@ async function collectPendingProgrammingByTicket(): Promise<
     })
   }
 
-  return byTicket
+  return { byTicket, ignoredBeforeCutoffCount }
 }
 
 /**
@@ -741,7 +815,8 @@ export async function runCvcrmProgrammingCommentSync(
   const todayStr = dateIsoFormatter.format(new Date())
 
   try {
-    const pendingByTicket = await collectPendingProgrammingByTicket()
+    const settings = await loadStoredSettings()
+    const { byTicket: pendingByTicket } = await collectPendingProgrammingByTicket(settings.syncFromDate)
     if (pendingByTicket.size === 0) {
       const msg = 'Nenhuma nova programação, alteração ou cancelamento pendente de envio ao CVCRM.'
       await updateLastRunMetadata({
@@ -866,10 +941,11 @@ async function updateLastRunMetadata(params: {
   message: string
 }) {
   try {
-    const current = await getCvcrmProgrammingSyncSettings()
+    const current = await loadStoredSettings()
     const next: CvcrmProgrammingSyncSettings = {
       enabled: current.enabled,
       dispatchTime: current.dispatchTime,
+      syncFromDate: current.syncFromDate,
       lastRunAt: new Date().toISOString(),
       lastRunDate: params.trigger === 'auto' ? params.todayStr : current.lastRunDate,
       lastRunTrigger: params.trigger,

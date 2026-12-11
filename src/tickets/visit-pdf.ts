@@ -22,6 +22,7 @@ export interface VisitFormData {
 }
 
 export interface VisitPdfContext {
+  isTemplate?: boolean
   ticket: TicketSummary
   visitData: VisitFormData
   visitDateBr: string
@@ -351,11 +352,13 @@ export async function generateVisitReportPdf(ctx: VisitPdfContext): Promise<Uint
     y -= 10
   }
 
+  const isTpl = Boolean(ctx.isTemplate)
   const drawBoxRow = (cells: Array<{ label: string; value: string; ratio: number }>, minH = 26) => {
     const lineH = 11.5
     const wrappedCells = cells.map((cell) => {
       const cw = CONTENT_W * cell.ratio - 12
-      const vLines = wrapText(cell.value || '-', cw, font, 9)
+      const displayValue = isTpl ? cell.value : (cell.value || '-')
+      const vLines = displayValue ? wrapText(displayValue, cw, font, 9) : ['']
       return { ...cell, vLines }
     })
     const maxLines = Math.max(1, ...wrappedCells.map((c) => c.vLines.length))
@@ -397,20 +400,20 @@ export async function generateVisitReportPdf(ctx: VisitPdfContext): Promise<Uint
   // DADOS DO CLIENTE
   drawSectionBar('DADOS DO CLIENTE')
   drawBoxRow([
-    { label: 'CLIENTE:', value: ctx.clientName || ctx.ticket.customerName || '-', ratio: 0.55 },
-    { label: 'EMPREENDIMENTO:', value: ctx.ticket.enterprise || '-', ratio: 0.45 },
+    { label: 'CLIENTE:', value: isTpl ? '' : (ctx.clientName || ctx.ticket.customerName || '-'), ratio: 0.55 },
+    { label: 'EMPREENDIMENTO:', value: isTpl ? '' : (ctx.ticket.enterprise || '-'), ratio: 0.45 },
   ])
   drawBoxRow([
-    { label: 'BLOCO:', value: ctx.ticket.block || '-', ratio: 0.5 },
-    { label: 'UNIDADE:', value: ctx.ticket.unit || '-', ratio: 0.5 },
+    { label: 'BLOCO:', value: isTpl ? '' : (ctx.ticket.block || '-'), ratio: 0.5 },
+    { label: 'UNIDADE:', value: isTpl ? '' : (ctx.ticket.unit || '-'), ratio: 0.5 },
   ])
 
   y -= 10
   drawSectionBar('DADOS DO ATENDIMENTO')
   drawBoxRow([
-    { label: 'PROTOCOLO:', value: `#${ctx.ticket.protocol}`, ratio: 0.34 },
-    { label: 'DATA DA VISITA:', value: ctx.visitDateBr, ratio: 0.33 },
-    { label: 'RESPONSÁVEL:', value: ctx.internalUserName, ratio: 0.33 },
+    { label: 'PROTOCOLO:', value: isTpl ? '' : `#${ctx.ticket.protocol}`, ratio: 0.34 },
+    { label: 'DATA DA VISITA:', value: isTpl ? '____/____/________' : ctx.visitDateBr, ratio: 0.33 },
+    { label: 'RESPONSÁVEL:', value: isTpl ? '' : ctx.internalUserName, ratio: 0.33 },
   ])
 
   y -= 10
@@ -418,37 +421,41 @@ export async function generateVisitReportPdf(ctx: VisitPdfContext): Promise<Uint
 
   const v = ctx.visitData
   drawBoxRow([
-    { label: '1. Quais foram os ambientes vistoriados?', value: v.inspectedEnvironments, ratio: 1 },
+    { label: '1. Quais foram os ambientes vistoriados?', value: isTpl ? '' : v.inspectedEnvironments, ratio: 1 },
   ], 42)
   drawBoxRow([
-    { label: '2. Tem móvel no local?', value: formatYesNoLabel(v.hasFurniture), ratio: 0.33 },
-    { label: '3. Há necessidade de desobstrução?', value: formatYesNoLabel(v.needsClearance), ratio: 0.34 },
-    { label: '4. Algum móvel danificado?', value: formatYesNoLabel(v.damagedFurniture), ratio: 0.33 },
+    { label: '2. Tem móvel no local?', value: isTpl ? '(  ) Sim   (  ) Não' : formatYesNoLabel(v.hasFurniture), ratio: 0.33 },
+    { label: '3. Há necessidade de desobstrução?', value: isTpl ? '(  ) Sim   (  ) Não   (  ) N/A' : formatYesNoLabel(v.needsClearance), ratio: 0.34 },
+    { label: '4. Algum móvel danificado?', value: isTpl ? '(  ) Sim   (  ) Não   (  ) N/A' : formatYesNoLabel(v.damagedFurniture), ratio: 0.33 },
   ], 34)
   drawBoxRow([
     {
       label: '5. Necessidade de compra de material? / 6. Quais?',
-      value: v.needsMaterialPurchase === 'sim'
-        ? `Sim — ${v.materialPurchaseDetails || '-'}`
-        : 'Não',
+      value: isTpl
+        ? '(  ) Sim   (  ) Não — Quais: _______________________________________________________'
+        : v.needsMaterialPurchase === 'sim'
+          ? `Sim — ${v.materialPurchaseDetails || '-'}`
+          : 'Não',
       ratio: 1,
     },
   ], 38)
   drawBoxRow([
     {
       label: '7. Qual o tempo estimado para execução do serviço?',
-      value: v.estimatedExecutionDays !== null ? `${v.estimatedExecutionDays} dia(s)` : '-',
+      value: isTpl
+        ? '________ dia(s)'
+        : v.estimatedExecutionDays !== null ? `${v.estimatedExecutionDays} dia(s)` : '-',
       ratio: 0.5,
     },
     {
       label: '8. O ambiente está na cor padrão da entrega?',
-      value: formatYesNoLabel(v.standardDeliveryColor),
+      value: isTpl ? '(  ) Sim   (  ) Não   (  ) N/A' : formatYesNoLabel(v.standardDeliveryColor),
       ratio: 0.5,
     },
   ], 34)
   drawBoxRow([
-    { label: '9. Observações, causas da visita, etc.:', value: v.observations, ratio: 1 },
-  ], 48)
+    { label: '9. Observações, causas da visita, etc.:', value: isTpl ? '' : v.observations, ratio: 1 },
+  ], isTpl ? 84 : 48)
 
   // FOTOS ANEXADAS
   const photoEntries: Array<{ label: string; photo: VisitPhotoItem }> = []

@@ -49,7 +49,7 @@ import './atech.css'
 type UserRole = 'admin' | 'member'
 type UserStatus = 'invited' | 'active' | 'suspended'
 export type AccessProfileKey = 'assistencia_tecnica' | 'pos_obra'
-type AdminPage = 'home' | 'tickets' | 'letter-filling' | 'schedule' | 'collaborators' | 'inventory' | 'information' | 'accesses' | 'api-validation' | 'warranties' | 'legal-processes' | 'personal-activities' | 'logs' | 'work-calendar' | 'stock-units' | 'maintenances'
+type AdminPage = 'home' | 'tickets' | 'letter-filling' | 'schedule' | 'collaborators' | 'inventory' | 'information' | 'accesses' | 'integrations' | 'system-settings' | 'document-templates' | 'api-validation' | 'warranties' | 'legal-processes' | 'personal-activities' | 'logs' | 'work-calendar' | 'stock-units' | 'maintenances'
 type AppPage = AdminPage | 'not-found'
 
 interface SessionUser {
@@ -126,19 +126,14 @@ const InventoryPage = lazy(() => import('./SiengeInventoryPage'))
 const TicketBoardPage = lazy(() => import('./tickets/TicketBoardPage'))
 const TicketLetterPage = lazy(() => import('./tickets/TicketLetterPage'))
 const ProgrammingPage = lazy(() => import('./tickets/ProgrammingPage'))
-const ApiValidationPage = lazy(() => import('./tickets/ApiValidationPage'))
 const EnterpriseInformationPage = lazy(() => import('./EnterpriseInformationPage'))
 const WarrantyManagementPage = lazy(() => import('./WarrantyManagementPage'))
 const UserProfileModal = lazy(() => import('./UserProfileModal'))
 const LegalProcessesPage = lazy(() => import('./LegalProcessesPage'))
 const PersonalActivitiesPage = lazy(() => import('./PersonalActivitiesPage'))
-const HomepageTicketsFilterSettings = lazy(() => import('./HomepageTicketsFilterSettings'))
-const SessionTimeoutSettings = lazy(() => import('./SessionTimeoutSettings'))
-const WhatsAppSettings = lazy(() => import('./WhatsAppSettings'))
-const CvcrmProgrammingSyncSettings = lazy(() => import('./CvcrmProgrammingSyncSettings'))
-const CvcrmVisitSyncSettings = lazy(() => import('./CvcrmVisitSyncSettings'))
-const SiengeSettings = lazy(() => import('./SiengeSettings'))
-const MaintenanceAlertSettings = lazy(() => import('./MaintenanceAlertSettings'))
+const IntegrationsSettingsPage = lazy(() => import('./IntegrationsSettingsPage'))
+const SystemSettingsPage = lazy(() => import('./SystemSettingsPage'))
+const DocumentTemplatesPage = lazy(() => import('./DocumentTemplatesPage'))
 const MaintenancesPage = lazy(() => import('./MaintenancesPage'))
 const AuditLogsPage = lazy(() => import('./AuditLogsPage'))
 const CalendarManagementPage = lazy(() => import('./CalendarManagementPage'))
@@ -149,7 +144,7 @@ const PrivacyPolicyModal = lazy(() => import('./PrivacyPolicyModal'))
 
 const allAdminPages: AdminPage[] = [
   'home', 'tickets', 'letter-filling', 'schedule', 'collaborators', 'inventory',
-  'information', 'accesses', 'api-validation', 'warranties', 'legal-processes', 'personal-activities', 'logs', 'work-calendar', 'stock-units', 'maintenances',
+  'information', 'accesses', 'integrations', 'system-settings', 'document-templates', 'api-validation', 'warranties', 'legal-processes', 'personal-activities', 'logs', 'work-calendar', 'stock-units', 'maintenances',
 ]
 
 function readPageFromLocation(): AppPage {
@@ -739,7 +734,15 @@ function AdminScreen({
     { key: 'legal-processes', label: 'Processos Jurídicos' },
     { key: 'personal-activities', label: 'Minhas atividades' },
   ]
-  const canAccessPage = useCallback((key: AdminPage) => (key === 'accesses' || key === 'logs' || key === 'work-calendar' || key === 'api-validation')
+  const canAccessPage = useCallback((key: AdminPage) => (
+    key === 'accesses' ||
+    key === 'integrations' ||
+    key === 'system-settings' ||
+    key === 'document-templates' ||
+    key === 'logs' ||
+    key === 'work-calendar' ||
+    key === 'api-validation'
+  )
     ? user.role === 'admin'
     : user.role === 'admin' || pageAccess.includes(key), [pageAccess, user.role])
   const isForbidden = pageState !== 'not-found' && !canAccessPage(pageState)
@@ -995,7 +998,7 @@ function AdminScreen({
   useEffect(() => {
     const chamadosPages: AdminPage[] = ['tickets', 'letter-filling']
     const administracaoPages: AdminPage[] = ['schedule', 'collaborators', 'inventory', 'stock-units', 'warranties', 'maintenances', 'information']
-    const configuracoesPages: AdminPage[] = ['api-validation', 'work-calendar', 'accesses', 'logs']
+    const configuracoesPages: AdminPage[] = ['accesses', 'integrations', 'system-settings', 'document-templates', 'api-validation', 'work-calendar', 'logs']
 
     if (chamadosPages.includes(page as AdminPage)) {
       setOpenMenus((prev) => prev.chamados ? prev : { ...prev, chamados: true })
@@ -1245,8 +1248,11 @@ function AdminScreen({
     schedule: 'Programação',
     collaborators: 'Colaboradores',
     information: 'Informações de empreendimentos',
-    accesses: 'Acessos',
-    'api-validation': 'Validação da API',
+    accesses: 'Acessos e Permissões',
+    integrations: 'Integrações & APIs',
+    'system-settings': 'Sistema & E-mail',
+    'document-templates': 'Modelos de Documentos',
+    'api-validation': 'Integrações & APIs · Validação API',
     warranties: 'Prazos de garantia',
     maintenances: 'Manutenções preventivas',
     'legal-processes': 'Processos Jurídicos',
@@ -1276,9 +1282,11 @@ function AdminScreen({
       : []),
     ...(user.role === 'admin'
       ? [
-          { key: 'api-validation' as const, label: 'Validação API' },
+          { key: 'accesses' as const, label: 'Acessos e Permissões' },
+          { key: 'integrations' as const, label: 'Integrações & APIs (CVCRM, Sienge, WhatsApp)' },
+          { key: 'system-settings' as const, label: 'Sistema & E-mail' },
+          { key: 'document-templates' as const, label: 'Modelos de Documentos (AT001, AT002, AT003)' },
           { key: 'work-calendar' as const, label: 'Expediente e Calendário' },
-          { key: 'accesses' as const, label: 'Acessos e Configurações' },
           { key: 'logs' as const, label: 'Auditoria & Logs' },
         ]
       : []),
@@ -1294,8 +1302,8 @@ function AdminScreen({
   const hasAdminGroupAccess = canAccessPage('schedule') || canAccessPage('collaborators') || canAccessPage('stock-units') || canAccessPage('inventory') || canAccessPage('warranties') || canAccessPage('maintenances') || canAccessPage('information')
   const isAdminGroupActive = (['schedule', 'collaborators', 'inventory', 'stock-units', 'warranties', 'maintenances', 'information'] as AdminPage[]).includes(page as AdminPage)
 
-  const hasConfigAccess = canAccessPage('api-validation') || canAccessPage('work-calendar') || canAccessPage('accesses') || canAccessPage('logs')
-  const isConfigActive = (['api-validation', 'work-calendar', 'accesses', 'logs'] as AdminPage[]).includes(page as AdminPage)
+  const hasConfigAccess = canAccessPage('accesses') || canAccessPage('integrations') || canAccessPage('system-settings') || canAccessPage('document-templates') || canAccessPage('api-validation') || canAccessPage('work-calendar') || canAccessPage('logs')
+  const isConfigActive = (['accesses', 'integrations', 'system-settings', 'document-templates', 'api-validation', 'work-calendar', 'logs'] as AdminPage[]).includes(page as AdminPage)
 
   return (
     <main className={`workspace-shell ${sidebarCollapsed && !mobileMenuOpen ? 'sidebar-collapsed' : ''}`}>
@@ -1568,16 +1576,52 @@ function AdminScreen({
               </button>
               {openMenus.configuracoes && (
                 <div className="nav-subitems">
-                  {canAccessPage('api-validation') && (
+                  {canAccessPage('accesses') && (
                     <button
                       type="button"
-                      title="Validação API"
-                      aria-label="Ir para validação da API"
-                      className={`nav-item nav-subitem ${page === 'api-validation' ? 'nav-item-active' : ''}`}
-                      onClick={() => navigateToPage('api-validation')}
+                      title="Acessos e Permissões"
+                      aria-label="Ir para acessos e permissões"
+                      className={`nav-item nav-subitem ${page === 'accesses' ? 'nav-item-active' : ''}`}
+                      onClick={() => navigateToPage('accesses')}
+                    >
+                      <UsersRound size={15} />
+                      <span>Acessos</span>
+                    </button>
+                  )}
+                  {canAccessPage('integrations') && (
+                    <button
+                      type="button"
+                      title="Integrações & APIs"
+                      aria-label="Ir para integrações e APIs"
+                      className={`nav-item nav-subitem ${page === 'integrations' || page === 'api-validation' ? 'nav-item-active' : ''}`}
+                      onClick={() => navigateToPage('integrations')}
                     >
                       <Zap size={15} />
-                      <span>Validação API</span>
+                      <span>Integrações &amp; APIs</span>
+                    </button>
+                  )}
+                  {canAccessPage('system-settings') && (
+                    <button
+                      type="button"
+                      title="Sistema & E-mail"
+                      aria-label="Ir para configurações do sistema e e-mail"
+                      className={`nav-item nav-subitem ${page === 'system-settings' ? 'nav-item-active' : ''}`}
+                      onClick={() => navigateToPage('system-settings')}
+                    >
+                      <SlidersHorizontal size={15} />
+                      <span>Sistema &amp; E-mail</span>
+                    </button>
+                  )}
+                  {canAccessPage('document-templates') && (
+                    <button
+                      type="button"
+                      title="Modelos de PDF"
+                      aria-label="Ir para modelos de documentos PDF"
+                      className={`nav-item nav-subitem ${page === 'document-templates' ? 'nav-item-active' : ''}`}
+                      onClick={() => navigateToPage('document-templates')}
+                    >
+                      <FileText size={15} />
+                      <span>Modelos de PDF</span>
                     </button>
                   )}
                   {canAccessPage('work-calendar') && (
@@ -1590,18 +1634,6 @@ function AdminScreen({
                     >
                       <CalendarClock size={15} />
                       <span>Expediente</span>
-                    </button>
-                  )}
-                  {canAccessPage('accesses') && (
-                    <button
-                      type="button"
-                      title="Acessos"
-                      aria-label="Ir para acessos"
-                      className={`nav-item nav-subitem ${page === 'accesses' ? 'nav-item-active' : ''}`}
-                      onClick={() => navigateToPage('accesses')}
-                    >
-                      <UsersRound size={15} />
-                      <span>Acessos</span>
                     </button>
                   )}
                   {canAccessPage('logs') && (
@@ -1739,7 +1771,13 @@ function AdminScreen({
               onOpenPage={openPage}
             />
           ) : page === 'api-validation' && canAccessPage('api-validation') ? (
-            <ApiValidationPage onGoToTickets={() => setPage('tickets')} />
+            <IntegrationsSettingsPage initialTab="api-validation" onGoToTickets={() => setPage('tickets')} />
+          ) : page === 'integrations' && canAccessPage('integrations') ? (
+            <IntegrationsSettingsPage initialTab="cvcrm" onGoToTickets={() => setPage('tickets')} />
+          ) : page === 'system-settings' && canAccessPage('system-settings') ? (
+            <SystemSettingsPage />
+          ) : page === 'document-templates' && canAccessPage('document-templates') ? (
+            <DocumentTemplatesPage />
           ) : page === 'tickets' && canAccessPage('tickets') ? (
             <TicketBoardPage
               canManageIntegration={user.role === 'admin'}
@@ -1790,41 +1828,13 @@ function AdminScreen({
             <>
           <div className="page-heading-row">
             <div>
-              <div className="eyebrow page-eyebrow">CONFIGURAÇÕES E PERMISSÕES</div>
-              <h1>Acessos e configurações gerais</h1>
-              <p>Gerencie pessoas, permissões de acesso e personalize o filtro de contagem da página inicial.</p>
+              <div className="eyebrow page-eyebrow">CONFIGURAÇÕES · CONTROLE DE ACESSO</div>
+              <h1>Acessos e permissões</h1>
+              <p>Gerencie convites corporativos, perfis de área, páginas liberadas e permissões individuais de termos.</p>
             </div>
             <span className="domain-badge"><ShieldCheck size={15} /> @{domain}</span>
           </div>
           {notice && <div className={`notice notice-${notice.kind}`} role="status"><span className="notice-symbol">{notice.kind === 'success' ? <Check size={16} /> : <CircleAlert size={16} />}</span>{notice.text}<button type="button" aria-label="Fechar aviso" onClick={() => setNotice(null)}>×</button></div>}
-
-          <Suspense fallback={<div className="table-message">Carregando configurações...</div>}>
-            <HomepageTicketsFilterSettings />
-          </Suspense>
-
-          <Suspense fallback={null}>
-            <SessionTimeoutSettings />
-          </Suspense>
-
-          <Suspense fallback={null}>
-            <WhatsAppSettings />
-          </Suspense>
-
-          <Suspense fallback={null}>
-            <CvcrmProgrammingSyncSettings />
-          </Suspense>
-
-          <Suspense fallback={null}>
-            <CvcrmVisitSyncSettings />
-          </Suspense>
-
-          <Suspense fallback={null}>
-            <SiengeSettings />
-          </Suspense>
-
-          <Suspense fallback={null}>
-            <MaintenanceAlertSettings />
-          </Suspense>
 
           <section className="metrics" aria-label="Resumo de acessos">
             <article className="metric"><span className="metric-icon"><UsersRound size={17} /></span><span className="metric-label">Pessoas com acesso</span><strong>{users.length}</strong><small>Inclui a conta administradora</small></article>
@@ -2387,7 +2397,10 @@ function FutureModulePage({ page }: { page: AdminPage }) {
     'letter-filling': { title: 'Preenchimento de cartas', description: 'Geração de notificações e termos a partir dos chamados.', icon: FileText },
     schedule: { title: 'Programação', description: 'Agenda de serviços e atividades da equipe.', icon: CalendarDays },
     information: { title: 'Informações de empreendimentos', description: 'Dados cadastrais, síndicos e habite-se de empreendimentos.', icon: Info },
-    accesses: { title: 'Acessos', description: 'Contas administrativas e convites.', icon: UsersRound },
+    accesses: { title: 'Acessos e Permissões', description: 'Contas administrativas, convites e permissões.', icon: UsersRound },
+    integrations: { title: 'Integrações & APIs', description: 'Configurações do CVCRM, Sienge, WhatsApp e validação de APIs.', icon: Zap },
+    'system-settings': { title: 'Sistema & E-mail', description: 'Filtros da página inicial, tempo de sessão e servidor SMTP.', icon: SlidersHorizontal },
+    'document-templates': { title: 'Modelos de Documentos', description: 'Visualização dos modelos oficiais em branco (AT001, AT002 e AT003).', icon: FileText },
     'api-validation': { title: 'Validação da API', description: 'Painel de testes e controle da API CVCRM.', icon: Zap },
     warranties: { title: 'Prazos de garantia', description: 'Gestão dos prazos de garantia por subassunto.', icon: ShieldCheck },
     maintenances: { title: 'Manutenções preventivas', description: 'Planos periódicos, execuções realizadas, evidências e alertas por e-mail.', icon: Wrench },

@@ -8,6 +8,7 @@ import {
   testEvolutionConnection,
 } from '../services/evolution-api.js'
 import {
+  clearPendingCvcrmProgrammingQueue,
   getCvcrmProgrammingSyncSettings,
   runCvcrmProgrammingCommentSync,
   saveCvcrmProgrammingSyncSettings,
@@ -314,6 +315,13 @@ router.get('/cvcrm-programming-sync', requireAuth, async (_req, res, next) => {
 const cvcrmProgrammingSyncSettingsSchema = z.object({
   enabled: z.boolean().optional(),
   dispatchTime: z.string().regex(/^([01]\d|2[0-3]):([0-5]\d)$/, 'Informe um horário válido no formato HH:MM.').optional(),
+  syncFromDate: z
+    .union([
+      z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Informe uma data válida no formato AAAA-MM-DD.'),
+      z.literal(''),
+      z.null(),
+    ])
+    .optional(),
 })
 
 router.put('/cvcrm-programming-sync', requireAdmin, async (req, res, next) => {
@@ -327,7 +335,15 @@ router.put('/cvcrm-programming-sync', requireAdmin, async (req, res, next) => {
 
   try {
     const user = req.session.user!
-    const updated = await saveCvcrmProgrammingSyncSettings(parsed.data, user.id)
+    const updated = await saveCvcrmProgrammingSyncSettings(
+      {
+        enabled: parsed.data.enabled,
+        dispatchTime: parsed.data.dispatchTime,
+        syncFromDate:
+          parsed.data.syncFromDate === '' ? null : parsed.data.syncFromDate,
+      },
+      user.id,
+    )
 
     await recordAuditLog({
       actorUserId: user.id,
@@ -335,13 +351,54 @@ router.put('/cvcrm-programming-sync', requireAdmin, async (req, res, next) => {
       action: 'settings_update',
       resourceType: 'system_settings',
       resourceId: 'cvcrm_programming_comment_sync',
-      summary: `Atualizou configurações de sincronização de comentários de programação com o CVCRM (${updated.enabled ? 'Ativada' : 'Desativada'} às ${updated.dispatchTime}).`,
+      summary: `Atualizou configurações de sincronização de comentários de programação com o CVCRM (${updated.enabled ? 'Ativada' : 'Desativada'} às ${updated.dispatchTime}${updated.syncFromDate ? ` · a partir de ${updated.syncFromDate}` : ''}).`,
       metadata: parsed.data,
     })
 
     res.json({
       success: true,
       ...updated,
+    })
+  } catch (error) {
+    next(error)
+  }
+})
+
+const clearQueueSchema = z.object({
+  beforeDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+})
+
+router.post('/cvcrm-programming-sync/clear-pending', requireAdmin, async (req, res, next) => {
+  const parsed = clearQueueSchema.safeParse(req.body ?? {})
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Data de corte inválida para limpar pendências.' })
+    return
+  }
+
+  try {
+    const user = req.session.user!
+    const result = await clearPendingCvcrmProgrammingQueue({
+      beforeDate: parsed.data.beforeDate ?? null,
+    })
+    const updatedSettings = await getCvcrmProgrammingSyncSettings()
+
+    await recordAuditLog({
+      actorUserId: user.id,
+      actorName: user.displayName,
+      action: 'settings_update',
+      resourceType: 'system_settings',
+      resourceId: 'cvcrm_programming_comment_sync',
+      summary: `Descartou ${result.clearedItemsCount} programação(ões) pendente(s) (${result.clearedTicketsCount} chamado(s)) da fila de comentários do CVCRM sem enviar mensagens.`,
+      metadata: {
+        ...result,
+        beforeDate: parsed.data.beforeDate ?? null,
+      },
+    })
+
+    res.json({
+      success: true,
+      ...result,
+      settings: updatedSettings,
     })
   } catch (error) {
     next(error)

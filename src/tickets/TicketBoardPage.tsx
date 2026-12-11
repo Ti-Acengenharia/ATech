@@ -20,9 +20,11 @@ import {
   ExternalLink,
   Eye,
   FileSignature,
+  FileSpreadsheet,
   FileText,
   LayoutGrid,
   List,
+  Loader2,
   MessageCircle,
   Pencil,
   Paperclip,
@@ -51,6 +53,11 @@ const TicketDashboardPage = lazy(() => import('./TicketDashboardPage'))
 const TicketVisitFormPage = lazy(() => import('./TicketVisitFormPage'))
 import type { TicketVisitRecord } from './TicketVisitFormPage'
 import { generateVisitDeclarationPdf } from './visit-pdf'
+import {
+  exportTicketsReportPdf,
+  exportTicketsReportXlsx,
+  type TicketReportFilterItem,
+} from './ticket-report-export'
 import SearchableMultiSelect, { type SearchableMultiSelectOption } from '../SearchableMultiSelect'
 import { ATechLoading } from '../ATechLoading'
 import type { MediaViewerItem } from '../MediaViewerModal'
@@ -190,6 +197,8 @@ export function resolveInitialTicketView(savedViewMode: TicketViewMode, forceBoa
 
 interface SavedTicketFilters {
   search: string
+  keywords: string[]
+  keywordMode: 'any' | 'all'
   types: ('client' | 'condominium' | 'internal')[]
   enterprises: string[]
   block: string[]
@@ -197,6 +206,7 @@ interface SavedTicketFilters {
   customer: string
   subject: string[]
   subsubject: string[]
+  tags: string[]
   includeInactive: boolean
   viewMode: TicketViewMode
   cardFields: TicketCardField[]
@@ -230,6 +240,8 @@ function readTicketFilters(userId: number): SavedTicketFilters {
       .slice(0, 50)
     return {
       search: typeof saved.search === 'string' ? saved.search.slice(0, 100) : '',
+      keywords: values(saved.keywords, 100).slice(0, 30),
+      keywordMode: saved.keywordMode === 'all' ? 'all' : 'any',
       types: values(saved.types, 20).filter((type): type is 'client' | 'condominium' | 'internal' => type === 'client' || type === 'condominium' || type === 'internal'),
       enterprises: values(saved.enterprises, 240),
       block: values(saved.block, 120),
@@ -237,6 +249,7 @@ function readTicketFilters(userId: number): SavedTicketFilters {
       customer: typeof saved.customer === 'string' ? saved.customer.slice(0, 160) : '',
       subject: values(saved.subject, 240),
       subsubject: values(saved.subsubject, 240),
+      tags: values(saved.tags, 120),
       includeInactive: saved.includeInactive === true,
       viewMode: saved.viewMode === 'list' ? 'list' : 'kanban',
       cardFields: Array.isArray(saved.cardFields)
@@ -250,7 +263,7 @@ function readTicketFilters(userId: number): SavedTicketFilters {
       sortDirection: saved.sortDirection === 'desc' ? 'desc' : 'asc',
     }
   } catch {
-    return { search: '', types: [], enterprises: [], block: [], unit: [], customer: '', subject: [], subsubject: [], includeInactive: false, viewMode: 'kanban', cardFields: defaultCardFields, sortField: 'openedAt', sortDirection: 'asc' }
+    return { search: '', keywords: [], keywordMode: 'any', types: [], enterprises: [], block: [], unit: [], customer: '', subject: [], subsubject: [], tags: [], includeInactive: false, viewMode: 'kanban', cardFields: defaultCardFields, sortField: 'openedAt', sortDirection: 'asc' }
   }
 }
 
@@ -385,6 +398,10 @@ export default function TicketBoardPage({
   const [syncState, setSyncState] = useState<SyncState | null>(null)
   const [configured, setConfigured] = useState(false)
   const [search, setSearch] = useState(savedFilters.search)
+  const [searchKeywords, setSearchKeywords] = useState<string[]>(savedFilters.keywords)
+  const [keywordMode, setKeywordMode] = useState<'any' | 'all'>(savedFilters.keywordMode)
+  const [exportingFormat, setExportingFormat] = useState<'xlsx' | 'pdf' | null>(null)
+  const keywordInputRef = useRef<HTMLInputElement>(null)
   const [ticketTypes, setTicketTypes] = useState<('client' | 'condominium' | 'internal')[]>(savedFilters.types)
   const [enterpriseFilters, setEnterpriseFilters] = useState<string[]>(savedFilters.enterprises)
   const [blockFilter, setBlockFilter] = useState<string[]>(savedFilters.block)
@@ -392,6 +409,7 @@ export default function TicketBoardPage({
   const [customerNameFilter, setCustomerNameFilter] = useState(savedFilters.customer)
   const [subjectFilter, setSubjectFilter] = useState<string[]>(savedFilters.subject)
   const [subsubjectFilter, setSubsubjectFilter] = useState<string[]>(savedFilters.subsubject)
+  const [tagFilter, setTagFilter] = useState<string[]>(savedFilters.tags)
   const [includeInactive, setIncludeInactive] = useState(savedFilters.includeInactive)
   const [stageFilter, setStageFilter] = useState<string[]>([])
   const [initialViewState] = useState(() => resolveInitialTicketView(savedFilters.viewMode, Boolean(initialTicketId)))
@@ -616,9 +634,44 @@ export default function TicketBoardPage({
     return () => { cancelled = true }
   }, [enterpriseFilters, enterpriseFilterKey, blockFilter, blockUnitFilterKey, includeInactive, refreshKey, dashboardOpen])
 
+  const effectiveKeywords = useMemo(() => {
+    const result = [...searchKeywords]
+    const pending = search.trim()
+    if (pending && !result.some((item) => item.toLocaleLowerCase('pt-BR') === pending.toLocaleLowerCase('pt-BR'))) {
+      result.push(pending)
+    }
+    return result
+  }, [searchKeywords, search])
+
+  const addKeywordsFromText = useCallback((raw: string) => {
+    const parts = raw
+      .split(/[,;]+/)
+      .map((part) => part.trim())
+      .filter(Boolean)
+    if (parts.length === 0) return
+    setSearchKeywords((current) => {
+      const next = [...current]
+      for (const part of parts) {
+        if (next.length >= 30) break
+        const normalized = part.slice(0, 100)
+        if (!next.some((existing) => existing.toLocaleLowerCase('pt-BR') === normalized.toLocaleLowerCase('pt-BR'))) {
+          next.push(normalized)
+        }
+      }
+      return next
+    })
+    setSearch('')
+  }, [])
+
+  const removeKeyword = useCallback((keywordToRemove: string) => {
+    setSearchKeywords((current) => current.filter((item) => item !== keywordToRemove))
+  }, [])
+
   useEffect(() => {
     const saved = saveTicketFilters(currentUser.id, {
       search,
+      keywords: searchKeywords,
+      keywordMode,
       types: ticketTypes,
       enterprises: enterpriseFilters,
       block: blockOptionsReady ? activeBlockFilter : blockFilter,
@@ -626,6 +679,7 @@ export default function TicketBoardPage({
       customer: customerNameFilter,
       subject: subjectFilter,
       subsubject: subsubjectFilter,
+      tags: tagFilter,
       includeInactive,
       viewMode,
       cardFields,
@@ -635,7 +689,7 @@ export default function TicketBoardPage({
     if (!saved) {
       console.error(new Error('Não foi possível salvar os filtros neste navegador. Reduza a quantidade de empreendimentos selecionados e verifique as permissões de cookies.'))
     }
-  }, [currentUser.id, search, ticketTypes, enterpriseFilters, blockOptionsReady, activeBlockFilter, activeUnitFilter, blockFilter, unitFilter, customerNameFilter, subjectFilter, subsubjectFilter, includeInactive, viewMode, cardFields, sortField, sortDirection])
+  }, [currentUser.id, search, searchKeywords, keywordMode, ticketTypes, enterpriseFilters, blockOptionsReady, activeBlockFilter, activeUnitFilter, blockFilter, unitFilter, customerNameFilter, subjectFilter, subsubjectFilter, tagFilter, includeInactive, viewMode, cardFields, sortField, sortDirection])
 
   useEffect(() => {
     if (dashboardOpen) return
@@ -655,7 +709,10 @@ export default function TicketBoardPage({
     let cancelled = false
     const timer = window.setTimeout(() => {
       const params = new URLSearchParams()
-      if (search.trim()) params.set('search', search.trim())
+      if (effectiveKeywords.length > 0) {
+        for (const kw of effectiveKeywords) params.append('keyword', kw)
+        params.set('keywordMode', keywordMode)
+      }
       for (const type of ticketTypes) params.append('type', type)
       for (const enterprise of enterpriseFilters) params.append('enterprise', enterprise)
       for (const block of activeBlockFilter) params.append('block', block)
@@ -693,7 +750,7 @@ export default function TicketBoardPage({
         }).finally(() => { if (!cancelled) setLoading(false) })
     }, 180)
     return () => { cancelled = true; window.clearTimeout(timer) }
-  }, [search, ticketTypes, enterpriseFilters, activeBlockFilter, activeUnitFilter, customerNameFilter, subjectFilter, subsubjectFilter, stageFilter, includeInactive, viewMode, requestedTicketId, onTicketOpened, openTicketDetail, refreshKey, dashboardOpen])
+  }, [effectiveKeywords, keywordMode, ticketTypes, enterpriseFilters, activeBlockFilter, activeUnitFilter, customerNameFilter, subjectFilter, subsubjectFilter, stageFilter, includeInactive, viewMode, requestedTicketId, onTicketOpened, openTicketDetail, refreshKey, dashboardOpen])
 
   async function syncNow() {
     setSyncing(true)
@@ -874,20 +931,50 @@ export default function TicketBoardPage({
     [orderedStages],
   )
 
+  const tagFilterOptions = useMemo<SearchableMultiSelectOption[]>(() => {
+    const map = new Map<string, string>()
+    for (const tag of tagOptions) {
+      map.set(String(tag.id), tag.name)
+    }
+    for (const ticket of tickets) {
+      for (const tag of ticket.tags ?? []) {
+        const key = String(tag.id)
+        if (!map.has(key)) {
+          map.set(key, tag.name)
+        }
+      }
+    }
+    const sorted = [...map.entries()]
+      .map(([value, label]) => ({ value, label }))
+      .sort((a, b) => ticketSortCollator.compare(a.label, b.label))
+    return [{ value: '__no_tags__', label: 'Sem tags' }, ...sorted]
+  }, [tagOptions, tickets])
+
   const filtered = useMemo(
     () =>
       tickets
         .filter((ticket) => {
-          if (stageFilter.length === 0) return true
-          if (!ticket.statusId) return stageFilter.includes('unassigned')
-          return stageFilter.includes(String(ticket.statusId)) || stageFilter.includes(ticket.status)
+          if (stageFilter.length > 0) {
+            if (!ticket.statusId) {
+              if (!stageFilter.includes('unassigned')) return false
+            } else if (!stageFilter.includes(String(ticket.statusId)) && !stageFilter.includes(ticket.status)) {
+              return false
+            }
+          }
+          if (tagFilter.length > 0) {
+            const ticketTagIds = (ticket.tags ?? []).map((t) => String(t.id))
+            const matchesNoTags = tagFilter.includes('__no_tags__') && ticketTagIds.length === 0
+            const matchesSelected = ticketTagIds.some((id) => tagFilter.includes(id))
+            if (!matchesNoTags && !matchesSelected) return false
+          }
+          return true
         })
         .sort((left, right) => compareTickets(left, right, sortField, sortDirection)),
-    [tickets, stageFilter, sortField, sortDirection],
+    [tickets, stageFilter, tagFilter, sortField, sortDirection],
   )
   const ticketPaginationKey = JSON.stringify([
-    search, ticketTypes, enterpriseFilters, activeBlockFilter, activeUnitFilter, customerNameFilter,
-    subjectFilter, subsubjectFilter, stageFilter, includeInactive, sortField, sortDirection, refreshKey,
+    effectiveKeywords, keywordMode, ticketTypes, enterpriseFilters, activeBlockFilter, activeUnitFilter, customerNameFilter,
+    subjectFilter, subsubjectFilter, stageFilter, tagFilter, includeInactive, sortField, sortDirection, refreshKey,
   ])
   const ticketListKey = JSON.stringify([ticketPaginationKey, filtered.map((ticket) => ticket.id)])
   const [ticketListPageState, setTicketListPageState] = useState<{ key: string; page: number }>({ key: '', page: 1 })
@@ -1060,7 +1147,7 @@ export default function TicketBoardPage({
   }
 
   const activeFiltersCount = [
-    search,
+    ...effectiveKeywords,
     ...ticketTypes,
     ...enterpriseFilters,
     ...blockFilter,
@@ -1069,11 +1156,14 @@ export default function TicketBoardPage({
     ...subjectFilter,
     ...subsubjectFilter,
     ...stageFilter,
+    ...tagFilter,
     includeInactive && 'inativos',
   ].filter(Boolean).length
 
   function clearAllFilters() {
     setSearch('')
+    setSearchKeywords([])
+    setKeywordMode('any')
     setTicketTypes([])
     setEnterpriseFilters([])
     setBlockFilter([])
@@ -1082,7 +1172,88 @@ export default function TicketBoardPage({
     setSubjectFilter([])
     setSubsubjectFilter([])
     setStageFilter([])
+    setTagFilter([])
     setIncludeInactive(false)
+  }
+
+  async function handleExportTicketsReport(format: 'xlsx' | 'pdf') {
+    if (exportingFormat || filtered.length === 0) return
+    setExportingFormat(format)
+    setNotice(null)
+    try {
+      const stageNameById = new Map<number, string>(orderedStages.map((stage) => [stage.id, stage.name]))
+      const tagLabelByValue = new Map<string, string>(tagFilterOptions.map((opt) => [opt.value, opt.label]))
+      const typeLabels: Record<'client' | 'condominium' | 'internal', string> = {
+        client: 'Cliente',
+        condominium: 'Condomínio',
+        internal: 'Interno',
+      }
+      const activeFilters: TicketReportFilterItem[] = []
+      if (stageFilter.length > 0) {
+        activeFilters.push({
+          label: 'Situação',
+          value: stageFilter.map((id) => stageNameById.get(Number(id)) ?? id).join(', '),
+        })
+      }
+      if (customerNameFilter.trim()) {
+        activeFilters.push({ label: 'Cliente', value: customerNameFilter.trim() })
+      }
+      if (enterpriseFilters.length > 0) {
+        activeFilters.push({ label: 'Empreendimentos', value: enterpriseFilters.join(', ') })
+      }
+      if (activeBlockFilter.length > 0) {
+        activeFilters.push({ label: 'Blocos', value: activeBlockFilter.join(', ') })
+      }
+      if (activeUnitFilter.length > 0) {
+        activeFilters.push({ label: 'Unidades', value: activeUnitFilter.join(', ') })
+      }
+      if (subjectFilter.length > 0) {
+        activeFilters.push({ label: 'Assunto', value: subjectFilter.join(', ') })
+      }
+      if (subsubjectFilter.length > 0) {
+        activeFilters.push({ label: 'Subassunto', value: subsubjectFilter.join(', ') })
+      }
+      if (tagFilter.length > 0) {
+        activeFilters.push({
+          label: 'Tags',
+          value: tagFilter.map((v) => tagLabelByValue.get(v) ?? v).join(', '),
+        })
+      }
+      if (ticketTypes.length > 0) {
+        activeFilters.push({
+          label: 'Tipo de chamado',
+          value: ticketTypes.map((t) => typeLabels[t]).join(', '),
+        })
+      }
+      if (includeInactive) {
+        activeFilters.push({ label: 'Chamados inativos', value: 'Incluídos' })
+      }
+
+      const payload = {
+        tickets: filtered,
+        stageNameById,
+        keywords: effectiveKeywords,
+        keywordMode,
+        activeFilters,
+        generatedBy: currentUser.displayName,
+      }
+
+      const filename = format === 'xlsx'
+        ? await exportTicketsReportXlsx(payload)
+        : await exportTicketsReportPdf(payload)
+
+      setNotice({
+        kind: 'success',
+        text: `Relatório ${format.toUpperCase()} gerado com ${filtered.length} chamado(s): ${filename}`,
+      })
+    } catch (error) {
+      setNotice({
+        kind: 'error',
+        text: error instanceof Error ? error.message : `Não foi possível gerar o relatório em ${format.toUpperCase()}.`,
+      })
+    } finally {
+      setExportingFormat(null)
+    }
   }
 
   return (
@@ -1234,20 +1405,101 @@ export default function TicketBoardPage({
 
             <div className="ticket-filters-modal-body">
               <div className="ticket-board-toolbar ticket-board-filters">
-                <label className="ticket-filter-field ticket-filter-search">
-                  <span>Busca geral</span>
-                  <div className="search-box">
-                    <Search size={16} />
-                    <input
-                      type="search"
-                      value={search}
-                      onChange={(event) => setSearch(event.target.value)}
-                      placeholder="ID, protocolo, assunto, empreendimento ou telefone"
-                      aria-label="Pesquisar chamados por ID, protocolo, assunto, empreendimento ou telefone"
-                      autoFocus
-                    />
+                <div className="ticket-filter-field ticket-filter-search">
+                  <div className="keyword-filter-header">
+                    <span>Palavras-chave (busca geral)</span>
+                    <div className="keyword-mode-toggle" role="group" aria-label="Modo de combinação das palavras-chave">
+                      <button
+                        type="button"
+                        className={keywordMode === 'any' ? 'is-active' : ''}
+                        onClick={() => setKeywordMode('any')}
+                        title="Exibe chamados que contenham pelo menos uma das palavras-chave"
+                      >
+                        Qualquer uma (OU)
+                      </button>
+                      <button
+                        type="button"
+                        className={keywordMode === 'all' ? 'is-active' : ''}
+                        onClick={() => setKeywordMode('all')}
+                        title="Exibe apenas chamados que contenham todas as palavras-chave"
+                      >
+                        Todas (E)
+                      </button>
+                    </div>
                   </div>
-                </label>
+                  <div
+                    className="keyword-chip-search-box"
+                    onClick={() => keywordInputRef.current?.focus()}
+                  >
+                    <div className="keyword-chip-list">
+                      {searchKeywords.map((kw) => (
+                        <span className="keyword-chip" key={kw}>
+                          <span>{kw}</span>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              removeKeyword(kw)
+                            }}
+                            aria-label={`Remover palavra-chave ${kw}`}
+                          >
+                            ×
+                          </button>
+                        </span>
+                      ))}
+                      <input
+                        ref={keywordInputRef}
+                        type="text"
+                        value={search}
+                        onChange={(event) => setSearch(event.target.value)}
+                        onKeyDown={(event) => {
+                          if (event.key === 'Enter' || event.key === ',' || event.key === ';') {
+                            if (search.trim()) {
+                              event.preventDefault()
+                              addKeywordsFromText(search)
+                            }
+                          } else if (event.key === 'Backspace' && !search && searchKeywords.length > 0) {
+                            event.preventDefault()
+                            setSearchKeywords((current) => current.slice(0, -1))
+                          }
+                        }}
+                        onPaste={(event) => {
+                          const pasted = event.clipboardData.getData('text')
+                          if (/[,;]/.test(pasted)) {
+                            event.preventDefault()
+                            addKeywordsFromText(pasted)
+                          }
+                        }}
+                        placeholder={
+                          searchKeywords.length > 0
+                            ? 'Adicionar outra palavra-chave...'
+                            : 'Digite uma palavra-chave e pressione Enter (ex: infiltração, gesso, protocolo...)'
+                        }
+                        aria-label="Pesquisar chamados por palavras-chave em chips"
+                        autoFocus
+                      />
+                    </div>
+                    <div className="keyword-chip-actions">
+                      {search.trim() && (
+                        <button
+                          type="button"
+                          className="keyword-chip-add-btn"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            addKeywordsFromText(search)
+                          }}
+                          title="Adicionar palavra-chave como tag de pesquisa"
+                        >
+                          <Plus size={14} /> Adicionar
+                        </button>
+                      )}
+                      <Search size={16} className="keyword-chip-search-icon" />
+                    </div>
+                  </div>
+                  <small className="keyword-filter-hint">
+                    Pressione <strong>Enter</strong> ou <strong>vírgula</strong> para transformar em chave de pesquisa. Busca em ID, protocolo, cliente, obra, assunto, subassunto e descrição.
+                  </small>
+                </div>
                 <SearchableMultiSelect label="Situação" options={stageOptions} value={stageFilter} onChange={setStageFilter} />
                 <label className="ticket-filter-field customer-name-filter">
                   <span>Nome do cliente</span>
@@ -1299,6 +1551,12 @@ export default function TicketBoardPage({
                   options={subsubjectOptions}
                   value={subsubjectFilter}
                   onChange={setSubsubjectFilter}
+                />
+                <SearchableMultiSelect
+                  label="Tags"
+                  options={tagFilterOptions}
+                  value={tagFilter}
+                  onChange={setTagFilter}
                 />
                 <div className="ticket-filter-field ticket-type-filter" role="group" aria-label="Tipo de chamado">
                   <span>Tipo de chamado</span>
@@ -1468,6 +1726,30 @@ export default function TicketBoardPage({
                 </div>
               </div>
             </details>
+          )}
+          {viewMode === 'list' && (
+            <div className="ticket-list-export-group" role="group" aria-label="Exportar relatório de chamados">
+              <button
+                type="button"
+                className="secondary-button ticket-export-btn is-xlsx"
+                disabled={filtered.length === 0 || exportingFormat !== null}
+                onClick={() => void handleExportTicketsReport('xlsx')}
+                title={`Exportar ${filtered.length} chamado(s) filtrado(s) em planilha Excel (.xlsx)`}
+              >
+                {exportingFormat === 'xlsx' ? <Loader2 size={14} className="animate-spin" /> : <FileSpreadsheet size={14} />}
+                <span>{exportingFormat === 'xlsx' ? 'Gerando XLSX...' : 'Exportar XLSX'}</span>
+              </button>
+              <button
+                type="button"
+                className="secondary-button ticket-export-btn is-pdf"
+                disabled={filtered.length === 0 || exportingFormat !== null}
+                onClick={() => void handleExportTicketsReport('pdf')}
+                title={`Exportar ${filtered.length} chamado(s) filtrado(s) em relatório PDF`}
+              >
+                {exportingFormat === 'pdf' ? <Loader2 size={14} className="animate-spin" /> : <FileText size={14} />}
+                <span>{exportingFormat === 'pdf' ? 'Gerando PDF...' : 'Exportar PDF'}</span>
+              </button>
+            </div>
           )}
           {viewMode === 'kanban' && (
             <details className="ticket-card-fields">

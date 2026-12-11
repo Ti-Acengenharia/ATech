@@ -1,15 +1,18 @@
 import { useEffect, useState } from 'react'
 import {
+  CalendarClock,
   Check,
   CheckCircle2,
   CircleAlert,
   Clock3,
+  Eraser,
   Info,
   Loader2,
   MessageSquareShare,
   Power,
   Save,
   Send,
+  X,
   XCircle,
 } from 'lucide-react'
 import { apiRequest } from './api/client'
@@ -19,6 +22,7 @@ import './CvcrmProgrammingSyncSettings.css'
 interface CvcrmProgrammingSyncSettingsData {
   enabled: boolean
   dispatchTime: string
+  syncFromDate: string | null
   lastRunAt: string | null
   lastRunDate: string | null
   lastRunTrigger: 'auto' | 'manual' | null
@@ -29,14 +33,34 @@ interface CvcrmProgrammingSyncSettingsData {
   cvcrmConfigured: boolean
   pendingTicketsCount: number
   pendingItemsCount: number
+  ignoredBeforeCutoffCount: number
+}
+
+function getTodayIsoLocal(): string {
+  const now = new Date()
+  const y = now.getFullYear()
+  const m = String(now.getMonth() + 1).padStart(2, '0')
+  const d = String(now.getDate()).padStart(2, '0')
+  return `${y}-${m}-${d}`
+}
+
+function formatDateBrFromIso(iso: string | null): string {
+  if (!iso) return ''
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso)
+  return match ? `${match[3]}/${match[2]}/${match[1]}` : iso
 }
 
 export default function CvcrmProgrammingSyncSettings() {
   const [data, setData] = useState<CvcrmProgrammingSyncSettingsData | null>(null)
   const [dispatchTimeInput, setDispatchTimeInput] = useState('17:40')
+  const [syncFromDateInput, setSyncFromDateInput] = useState('')
   const [loading, setLoading] = useState(true)
   const [updatingEnabled, setUpdatingEnabled] = useState(false)
   const [savingTime, setSavingTime] = useState(false)
+  const [savingDate, setSavingDate] = useState(false)
+  const [clearingQueue, setClearingQueue] = useState(false)
+  const [confirmingClearQueue, setConfirmingClearQueue] = useState(false)
+  const [confirmingEnableWithPending, setConfirmingEnableWithPending] = useState(false)
   const [runningManual, setRunningManual] = useState(false)
   const [notice, setNotice] = useState<{ kind: 'success' | 'error' | 'info'; text: string } | null>(null)
 
@@ -45,6 +69,7 @@ export default function CvcrmProgrammingSyncSettings() {
       const res = await apiRequest<CvcrmProgrammingSyncSettingsData>('/api/settings/cvcrm-programming-sync')
       setData(res)
       setDispatchTimeInput(res.dispatchTime || '17:40')
+      setSyncFromDateInput(res.syncFromDate || '')
     } catch {
       // ignore initial error
     } finally {
@@ -60,22 +85,43 @@ export default function CvcrmProgrammingSyncSettings() {
     void loadSettings()
   })
 
-  const handleToggleEnabled = async (nextEnabled: boolean) => {
+  const handleToggleEnabled = async (nextEnabled: boolean, options?: { clearBeforeEnabling?: boolean; setCutoffToday?: boolean }) => {
+    if (nextEnabled && data && data.pendingTicketsCount > 0 && !options) {
+      setConfirmingEnableWithPending(true)
+      return
+    }
+
     setUpdatingEnabled(true)
+    setConfirmingEnableWithPending(false)
     setNotice(null)
     try {
+      if (options?.clearBeforeEnabling) {
+        await apiRequest('/api/settings/cvcrm-programming-sync/clear-pending', {
+          method: 'POST',
+          body: JSON.stringify({}),
+        })
+      }
+
+      const payload: { enabled: boolean; syncFromDate?: string } = { enabled: nextEnabled }
+      if (options?.setCutoffToday) {
+        payload.syncFromDate = getTodayIsoLocal()
+      }
+
       const updated = await apiRequest<CvcrmProgrammingSyncSettingsData & { success: boolean }>(
         '/api/settings/cvcrm-programming-sync',
         {
           method: 'PUT',
-          body: JSON.stringify({ enabled: nextEnabled }),
+          body: JSON.stringify(payload),
         },
       )
       setData(updated)
+      setSyncFromDateInput(updated.syncFromDate || '')
       setNotice({
         kind: 'success',
         text: nextEnabled
-          ? `Sincronização automática de comentários com o CVCRM ATIVADA (programada para ${updated.dispatchTime})!`
+          ? options?.clearBeforeEnabling
+            ? `Fila anterior ignorada e sincronização automática ATIVADA a partir de hoje (${formatDateBrFromIso(updated.syncFromDate)}), com disparo diário às ${updated.dispatchTime}!`
+            : `Sincronização automática de comentários com o CVCRM ATIVADA (programada para ${updated.dispatchTime})!`
           : 'Sincronização automática de comentários com o CVCRM PAUSADA / DESATIVADA.',
       })
     } catch (err) {
@@ -85,6 +131,71 @@ export default function CvcrmProgrammingSyncSettings() {
       })
     } finally {
       setUpdatingEnabled(false)
+    }
+  }
+
+  const handleSaveSyncFromDate = async (nextDate: string | null) => {
+    if (nextDate && !/^\d{4}-\d{2}-\d{2}$/.test(nextDate)) {
+      setNotice({ kind: 'error', text: 'Informe uma data válida.' })
+      return
+    }
+    setSavingDate(true)
+    setNotice(null)
+    try {
+      const updated = await apiRequest<CvcrmProgrammingSyncSettingsData & { success: boolean }>(
+        '/api/settings/cvcrm-programming-sync',
+        {
+          method: 'PUT',
+          body: JSON.stringify({ syncFromDate: nextDate }),
+        },
+      )
+      setData(updated)
+      setSyncFromDateInput(updated.syncFromDate || '')
+      setNotice({
+        kind: 'success',
+        text: updated.syncFromDate
+          ? `Data de corte salva: apenas programações a partir de ${formatDateBrFromIso(updated.syncFromDate)} entrarão na fila do CVCRM.`
+          : 'Data de corte removida: todas as programações pendentes voltaram a ser consideradas.',
+      })
+    } catch (err) {
+      setNotice({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Falha ao salvar a data de corte.',
+      })
+    } finally {
+      setSavingDate(false)
+    }
+  }
+
+  const handleClearPendingQueue = async () => {
+    setClearingQueue(true)
+    setConfirmingClearQueue(false)
+    setNotice(null)
+    try {
+      const res = await apiRequest<{
+        success: boolean
+        clearedTicketsCount: number
+        clearedItemsCount: number
+        settings: CvcrmProgrammingSyncSettingsData
+      }>('/api/settings/cvcrm-programming-sync/clear-pending', {
+        method: 'POST',
+        body: JSON.stringify({}),
+      })
+      setData(res.settings)
+      setNotice({
+        kind: 'success',
+        text:
+          res.clearedItemsCount > 0
+            ? `Fila zerada com sucesso: ${res.clearedItemsCount} programação(ões) de ${res.clearedTicketsCount} chamado(s) foram marcadas como ignoradas (nenhum comentário foi enviado ao CVCRM).`
+            : 'A fila já estava vazia.',
+      })
+    } catch (err) {
+      setNotice({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Falha ao zerar a fila de pendências.',
+      })
+    } finally {
+      setClearingQueue(false)
     }
   }
 
@@ -153,6 +264,7 @@ export default function CvcrmProgrammingSyncSettings() {
   if (loading || !data) return null
 
   const timeChanged = dispatchTimeInput !== data.dispatchTime
+  const dateChanged = (syncFromDateInput || '') !== (data.syncFromDate || '')
 
   return (
     <section className="cvcrm-prog-sync-settings-card" aria-label="Integração de Comentários da Programação com CVCRM">
@@ -276,6 +388,103 @@ export default function CvcrmProgrammingSyncSettings() {
         </div>
       </div>
 
+      {/* Confirmação ao ativar sincronização com pendências acumuladas */}
+      {confirmingEnableWithPending && (
+        <div className="cvcrm-prog-sync-confirm-box" role="alert">
+          <div className="cvcrm-prog-sync-confirm-copy">
+            <CircleAlert size={18} />
+            <div>
+              <strong>Existem {data.pendingTicketsCount} chamado(s) ({data.pendingItemsCount} programação(ões)) acumulados na fila</strong>
+              <p>
+                Como deseja ativar a sincronização automática? Você pode ignorar o passado e começar limpo a partir de hoje,
+                ou manter a fila atual para enviar tudo no próximo disparo.
+              </p>
+            </div>
+          </div>
+          <div className="cvcrm-prog-sync-confirm-actions">
+            <button
+              type="button"
+              className="primary-button"
+              disabled={updatingEnabled}
+              onClick={() => void handleToggleEnabled(true, { clearBeforeEnabling: true, setCutoffToday: true })}
+            >
+              <Check size={14} />
+              Ativar ignorando o passado (a partir de hoje)
+            </button>
+            <button
+              type="button"
+              className="secondary-button"
+              disabled={updatingEnabled}
+              onClick={() => void handleToggleEnabled(true, { clearBeforeEnabling: false })}
+            >
+              Ativar mantendo a fila atual
+            </button>
+            <button
+              type="button"
+              className="secondary-button"
+              onClick={() => setConfirmingEnableWithPending(false)}
+            >
+              Cancelar
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Controle de Data de Corte e Limpeza de Fila */}
+      <div className="cvcrm-prog-sync-cutoff-box">
+        <div className="cvcrm-prog-sync-cutoff-head">
+          <div className="cvcrm-prog-sync-time-label">
+            <CalendarClock size={16} />
+            <div>
+              <strong>Sincronizar programações a partir da data</strong>
+              <small>
+                Programações agendadas antes desta data serão ignoradas automaticamente na fila e nos disparos ao CVCRM.
+              </small>
+            </div>
+          </div>
+
+          <div className="cvcrm-prog-sync-cutoff-inputs">
+            <input
+              type="date"
+              value={syncFromDateInput}
+              onChange={(e) => setSyncFromDateInput(e.target.value)}
+              className="cvcrm-prog-sync-time-input"
+              aria-label="Data de corte para sincronização com o CVCRM"
+            />
+            <button
+              type="button"
+              className="primary-button"
+              disabled={savingDate || !dateChanged}
+              onClick={() => void handleSaveSyncFromDate(syncFromDateInput || null)}
+            >
+              {savingDate ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
+              <span>Salvar data</span>
+            </button>
+            <button
+              type="button"
+              className="secondary-button"
+              disabled={savingDate || data.syncFromDate === getTodayIsoLocal()}
+              onClick={() => void handleSaveSyncFromDate(getTodayIsoLocal())}
+              title="Definir a data de corte para hoje"
+            >
+              A partir de hoje
+            </button>
+            {data.syncFromDate && (
+              <button
+                type="button"
+                className="secondary-button"
+                disabled={savingDate}
+                onClick={() => void handleSaveSyncFromDate(null)}
+                title="Remover filtro de data de corte"
+              >
+                <X size={13} />
+                Limpar data
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+
       {/* Resumo de Pendências e Última Execução */}
       <div className="cvcrm-prog-sync-status-bar">
         <div className="cvcrm-prog-sync-stat">
@@ -285,6 +494,52 @@ export default function CvcrmProgrammingSyncSettings() {
               ? 'Nenhuma pendência (tudo sincronizado)'
               : `${data.pendingTicketsCount} chamado(s) (${data.pendingItemsCount} programação(ões) aguardando envio)`}
           </strong>
+          {data.syncFromDate && (
+            <small>
+              Filtro ativo: considerando apenas programações a partir de <strong>{formatDateBrFromIso(data.syncFromDate)}</strong>
+              {data.ignoredBeforeCutoffCount > 0
+                ? ` (${data.ignoredBeforeCutoffCount} anterior(es) ignorada(s))`
+                : ''}
+              .
+            </small>
+          )}
+          {data.pendingItemsCount > 0 && !confirmingClearQueue && (
+            <div className="cvcrm-prog-sync-clear-row">
+              <button
+                type="button"
+                className="cvcrm-prog-sync-clear-btn"
+                disabled={clearingQueue}
+                onClick={() => setConfirmingClearQueue(true)}
+              >
+                <Eraser size={13} />
+                Ignorar pendências atuais (zerar fila sem enviar)
+              </button>
+            </div>
+          )}
+          {confirmingClearQueue && (
+            <div className="cvcrm-prog-sync-clear-confirm">
+              <span>Marcar todas as pendências atuais como já consolidadas sem enviar nada ao CVCRM?</span>
+              <div className="cvcrm-prog-sync-clear-confirm-btns">
+                <button
+                  type="button"
+                  className="cvcrm-prog-sync-clear-btn is-danger"
+                  disabled={clearingQueue}
+                  onClick={() => void handleClearPendingQueue()}
+                >
+                  {clearingQueue ? <Loader2 size={12} className="animate-spin" /> : <Check size={12} />}
+                  Confirmar e zerar fila
+                </button>
+                <button
+                  type="button"
+                  className="cvcrm-prog-sync-clear-btn"
+                  disabled={clearingQueue}
+                  onClick={() => setConfirmingClearQueue(false)}
+                >
+                  Cancelar
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
         <div className="cvcrm-prog-sync-stat">

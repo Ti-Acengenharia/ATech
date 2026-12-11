@@ -7789,6 +7789,206 @@ aside.sidebar.mobile-sidebar-open .nav-group-header {
   grid-column: 1 / -1;
 }
 
+.keyword-filter-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.keyword-filter-header > span {
+  font-size: 11px;
+  font-weight: 700;
+  color: #3a546d;
+}
+
+.keyword-mode-toggle {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 8px;
+  background: #edf3f9;
+  border: 1px solid #d5e2ee;
+  gap: 2px;
+}
+
+.keyword-mode-toggle button {
+  border: 0;
+  background: transparent;
+  color: #4f667c;
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 4px 9px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.keyword-mode-toggle button:hover {
+  color: #163047;
+}
+
+.keyword-mode-toggle button.is-active {
+  background: #ffffff;
+  color: #1d4ed8;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+}
+
+.keyword-chip-search-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 42px;
+  padding: 6px 10px;
+  border-radius: 9px;
+  border: 1px solid #c9d8e7;
+  background: #ffffff;
+  cursor: text;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.keyword-chip-search-box:focus-within {
+  border-color: #256ba6;
+  box-shadow: 0 0 0 3px rgba(37, 107, 166, 0.14);
+}
+
+.keyword-chip-list {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+}
+
+.keyword-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 6px 3px 10px;
+  border-radius: 999px;
+  background: #e8f1fb;
+  border: 1px solid #b6d2f0;
+  color: #154374;
+  font-size: 12px;
+  font-weight: 600;
+  max-width: 100%;
+}
+
+.keyword-chip span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 220px;
+}
+
+.keyword-chip button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 17px;
+  height: 17px;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(21, 67, 116, 0.12);
+  color: #154374;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.keyword-chip button:hover {
+  background: #dc2626;
+  color: #ffffff;
+}
+
+.keyword-chip-list input {
+  border: 0 !important;
+  outline: none !important;
+  box-shadow: none !important;
+  background: transparent !important;
+  flex: 1;
+  min-width: 140px;
+  padding: 3px 2px !important;
+  font-size: 12.5px;
+  color: #162c42;
+}
+
+.keyword-chip-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.keyword-chip-add-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid #b6d2f0;
+  background: #eff6ff;
+  color: #1d4ed8;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.keyword-chip-add-btn:hover {
+  background: #dbeafe;
+}
+
+.keyword-chip-search-icon {
+  color: #64748b;
+  flex-shrink: 0;
+}
+
+.keyword-filter-hint {
+  font-size: 10.5px;
+  color: #64748b;
+  line-height: 1.35;
+}
+
+.ticket-list-export-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ticket-export-btn {
+  padding: 6px 11px !important;
+  font-size: 11.5px !important;
+  font-weight: 600 !important;
+  gap: 5px !important;
+}
+
+.ticket-export-btn.is-xlsx:not(:disabled) {
+  border-color: #86efac;
+  color: #166534;
+  background: #f0fdf4;
+}
+
+.ticket-export-btn.is-xlsx:hover:not(:disabled) {
+  background: #dcfce7;
+  border-color: #4ade80;
+}
+
+.ticket-export-btn.is-pdf:not(:disabled) {
+  border-color: #fca5a5;
+  color: #991b1b;
+  background: #fef2f2;
+}
+
+.ticket-export-btn.is-pdf:hover:not(:disabled) {
+  background: #fee2e2;
+  border-color: #f87171;
+}
+
 .ticket-filters-modal-body .ticket-type-filter {
   grid-column: 1 / -1;
 }

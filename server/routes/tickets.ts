@@ -1035,12 +1035,8 @@ router.get('/dashboard', async (req, res, next) => {
 router.get('/', async (req, res, next) => {
   const search = z.string().trim().max(100).catch('').parse(req.query.search)
   const idSearch = req.query.searchMode === 'id'
-  const phoneDigits = search.replace(/\D/g, '')
-  const phoneLookup = !idSearch && phoneDigits.length >= 3 && /^[\d\s()+.-]+$/.test(search)
-  if (phoneLookup && !isPersonalDataEncryptionConfigured()) {
-    res.status(503).json({ error: 'A busca por telefone exige a chave de criptografia de dados pessoais no servidor.' })
-    return
-  }
+  const keywordMode: 'any' | 'all' = req.query.keywordMode === 'all' ? 'all' : 'any'
+  const rawKeywords = parseRepeatedTextFilter(req.originalUrl, 'keyword', 100)
   const includeInactive = z.boolean().catch(false).parse(req.query.includeInactive === 'true')
   const selectedEnterprises = parseTextFilter(req.query.enterprise, 240)
   const selectedBlocks = parseTextFilter(req.query.block, 120)
@@ -1050,6 +1046,7 @@ router.get('/', async (req, res, next) => {
   const selectedStatuses = parseTextFilter(req.query.status, 240)
   const ticketTypes = parseRepeatedTextFilter(req.originalUrl, 'type', 20)
   if (
+    rawKeywords === null ||
     selectedEnterprises === null ||
     selectedBlocks === null ||
     selectedUnits === null ||
@@ -1060,6 +1057,27 @@ router.get('/', async (req, res, next) => {
     ticketTypes.some((type) => type !== 'client' && type !== 'condominium' && type !== 'internal')
   ) {
     res.status(400).json({ error: 'Um ou mais filtros de chamados são inválidos.' })
+    return
+  }
+  const keywords = rawKeywords.map((kw) => kw.trim()).filter(Boolean).slice(0, 30)
+  const keywordTokenGroups = keywords
+    .map((kw) => tokenizeSearchPatterns(kw))
+    .filter((tokens) => tokens.length > 0)
+  const keywordWordGroups = keywords
+    .map((kw) => ({
+      raw: kw,
+      words: tokenizeSearchWords(kw),
+      phoneDigits: kw.replace(/\D/g, ''),
+      isPhone: !idSearch && kw.replace(/\D/g, '').length >= 3 && /^[\d\s()+.-]+$/.test(kw),
+    }))
+    .filter((entry) => entry.words.length > 0)
+
+  const phoneDigits = search.replace(/\D/g, '')
+  const phoneLookup = !idSearch && phoneDigits.length >= 3 && /^[\d\s()+.-]+$/.test(search)
+  const keywordPhoneDigits = keywordWordGroups.filter((k) => k.isPhone).map((k) => k.phoneDigits)
+  const anyPhoneLookup = phoneLookup || keywordPhoneDigits.length > 0
+  if (phoneLookup && !isPersonalDataEncryptionConfigured()) {
+    res.status(503).json({ error: 'A busca por telefone exige a chave de criptografia de dados pessoais no servidor.' })
     return
   }
   const customerName = z.string().trim().max(160).catch('').parse(req.query.customerName)
@@ -1074,6 +1092,22 @@ router.get('/', async (req, res, next) => {
   const searchWords = tokenizeSearchWords(search)
   const customerTokens = tokenizeSearchPatterns(customerName)
   const phoneToken = phoneLookup ? fingerprintPhoneQuery(phoneDigits) : ''
+  const keywordPhoneTokens =
+    keywordPhoneDigits.length > 0 && isPersonalDataEncryptionConfigured()
+      ? keywordPhoneDigits.map((digits) => fingerprintPhoneQuery(digits))
+      : []
+
+  const searchableTicketSql = sqlUnaccentLower(`
+    COALESCE(t.source_id::text, '') || ' ' ||
+    COALESCE(t.protocol, '') || ' ' ||
+    COALESCE(t.customer_name, '') || ' ' ||
+    COALESCE(t.enterprise, '') || ' ' ||
+    COALESCE(t.block, '') || ' ' ||
+    COALESCE(t.unit, '') || ' ' ||
+    COALESCE(t.subject, '') || ' ' ||
+    COALESCE(t.subsubject, '') || ' ' ||
+    COALESCE(t.description, '')
+  `)
 
   try {
     const result = await pool.query<{
@@ -1148,20 +1182,43 @@ router.get('/', async (req, res, next) => {
            OR NOT EXISTS (
              SELECT 1
              FROM unnest($1::text[]) AS tok(pattern)
-             WHERE ${sqlUnaccentLower(`
-               COALESCE(t.source_id::text, '') || ' ' ||
-               COALESCE(t.protocol, '') || ' ' ||
-               COALESCE(t.customer_name, '') || ' ' ||
-               COALESCE(t.enterprise, '') || ' ' ||
-               COALESCE(t.block, '') || ' ' ||
-               COALESCE(t.unit, '') || ' ' ||
-               COALESCE(t.subject, '') || ' ' ||
-               COALESCE(t.subsubject, '') || ' ' ||
-               COALESCE(t.description, '')
-             `)} NOT LIKE tok.pattern
+             WHERE ${searchableTicketSql} NOT LIKE tok.pattern
            )
            OR ($10::boolean AND (t.customer_phone_tokens @> ARRAY[$14::text]
              OR (t.customer_phone_tokens IS NULL AND t.customer_phone_ciphertext IS NOT NULL)))
+         )
+         AND (
+           jsonb_array_length($16::jsonb) = 0
+           OR (
+             $17::text = 'any'
+             AND (
+               EXISTS (
+                 SELECT 1
+                 FROM jsonb_array_elements($16::jsonb) AS grp(tokens)
+                 WHERE NOT EXISTS (
+                   SELECT 1
+                   FROM jsonb_array_elements_text(grp.tokens) AS tok(pattern)
+                   WHERE ${searchableTicketSql} NOT LIKE tok.pattern
+                 )
+               )
+               OR (cardinality($18::text[]) > 0 AND (
+                 t.customer_phone_tokens && $18::text[]
+                 OR (t.customer_phone_tokens IS NULL AND t.customer_phone_ciphertext IS NOT NULL)
+               ))
+             )
+           )
+           OR (
+             $17::text = 'all'
+             AND NOT EXISTS (
+               SELECT 1
+               FROM jsonb_array_elements($16::jsonb) AS grp(tokens)
+               WHERE EXISTS (
+                 SELECT 1
+                 FROM jsonb_array_elements_text(grp.tokens) AS tok(pattern)
+                 WHERE ${searchableTicketSql} NOT LIKE tok.pattern
+               )
+             )
+           )
          )
          AND (
            $13 <> 'id'
@@ -1212,10 +1269,13 @@ router.get('/', async (req, res, next) => {
         idSearch ? 'id' : '',
         phoneToken,
         selectedStatuses,
+        JSON.stringify(keywordTokenGroups),
+        keywordMode,
+        keywordPhoneTokens,
       ],
     )
 
-    const matchedTickets = phoneLookup
+    const matchedTickets = anyPhoneLookup
       ? result.rows.filter((ticket) => {
         const haystack = normalizeForSearch(
           [
@@ -1230,11 +1290,29 @@ router.get('/', async (req, res, next) => {
             ticket.description,
           ].join(' '),
         )
-        const matchesText = searchWords.length > 0 && searchWords.every((word) => haystack.includes(word))
-        const matchesPhone = ticket.customer_phone_ciphertext
-          ? decryptPersonalData(ticket.customer_phone_ciphertext, 'ticket-phone').replace(/\D/g, '').includes(phoneDigits)
-          : false
-        return matchesText || matchesPhone
+        const decryptedPhone = ticket.customer_phone_ciphertext && isPersonalDataEncryptionConfigured()
+          ? decryptPersonalData(ticket.customer_phone_ciphertext, 'ticket-phone').replace(/\D/g, '')
+          : ''
+
+        if (phoneLookup) {
+          const matchesText = searchWords.length > 0 && searchWords.every((word) => haystack.includes(word))
+          const matchesPhone = Boolean(decryptedPhone && decryptedPhone.includes(phoneDigits))
+          if (!matchesText && !matchesPhone) return false
+        }
+
+        if (keywordWordGroups.length > 0) {
+          const matchesChip = (chip: (typeof keywordWordGroups)[number]) => {
+            const matchesChipText = chip.words.every((w) => haystack.includes(w))
+            const matchesChipPhone = chip.isPhone && Boolean(decryptedPhone && decryptedPhone.includes(chip.phoneDigits))
+            return matchesChipText || matchesChipPhone
+          }
+          const ok = keywordMode === 'all'
+            ? keywordWordGroups.every(matchesChip)
+            : keywordWordGroups.some(matchesChip)
+          if (!ok) return false
+        }
+
+        return true
       })
       : result.rows
 

@@ -160,7 +160,7 @@ export function toDraft(process: ProcessDetail): ProcessDraft {
     notebookUrl: process.notebookUrl,
     distributionDate: dateInput(process.distributionDate),
     assigneeIds: process.assigneeIds,
-    children: process.children.map((c) => ({ ...c, processNumber: formatCnjProcessNumber(c.processNumber) })),
+    children: process.children.map((c) => ({ ...c, processNumber: c.processNumber ?? '' })),
     items: process.items,
   }
 }
