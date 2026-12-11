@@ -10,6 +10,7 @@ import {
 import { APP_TIMEZONE } from '../config.js'
 import { pool } from '../db.js'
 import { recordAuditLog } from '../services/audit-log.js'
+import { broadcastSyncEvent } from '../services/sync-events.js'
 
 const router = Router()
 const programmingTimeZone = APP_TIMEZONE
@@ -90,6 +91,231 @@ async function getHomepageTicketsFilterConfigs(): Promise<HomepageTicketsFilterB
   }
 }
 
+export interface ProfileTicketsGoalConfig {
+  enabled: boolean
+  targetActiveTickets: number
+}
+
+export interface HomepageTicketsGoalConfig {
+  profiles: Record<TicketsFilterProfileScope, ProfileTicketsGoalConfig>
+}
+
+const DEFAULT_GOAL_CONFIG: HomepageTicketsGoalConfig = {
+  profiles: {
+    assistencia_tecnica: { enabled: true, targetActiveTickets: 225 },
+    both: { enabled: true, targetActiveTickets: 225 },
+    pos_obra: { enabled: false, targetActiveTickets: 225 },
+  },
+}
+
+function clampGoalTarget(raw: unknown, fallback: number): number {
+  const n = Number(raw)
+  return Number.isFinite(n) && n >= 0 && n <= 100_000 ? Math.round(n) : fallback
+}
+
+function sanitizeGoalConfig(val: unknown): HomepageTicketsGoalConfig {
+  if (!val || typeof val !== 'object') {
+    return {
+      profiles: {
+        assistencia_tecnica: { ...DEFAULT_GOAL_CONFIG.profiles.assistencia_tecnica },
+        both: { ...DEFAULT_GOAL_CONFIG.profiles.both },
+        pos_obra: { ...DEFAULT_GOAL_CONFIG.profiles.pos_obra },
+      },
+    }
+  }
+
+  const obj = val as Record<string, unknown>
+
+  // Novo formato por perfil: { profiles: { assistencia_tecnica: { enabled, targetActiveTickets }, ... } }
+  if (obj.profiles && typeof obj.profiles === 'object') {
+    const rawProfiles = obj.profiles as Partial<Record<TicketsFilterProfileScope, Partial<ProfileTicketsGoalConfig>>>
+    const sanitizeOne = (scope: TicketsFilterProfileScope): ProfileTicketsGoalConfig => {
+      const def = DEFAULT_GOAL_CONFIG.profiles[scope]
+      const entry = rawProfiles[scope]
+      return {
+        enabled: typeof entry?.enabled === 'boolean' ? entry.enabled : def.enabled,
+        targetActiveTickets: clampGoalTarget(entry?.targetActiveTickets, def.targetActiveTickets),
+      }
+    }
+    return {
+      profiles: {
+        assistencia_tecnica: sanitizeOne('assistencia_tecnica'),
+        both: sanitizeOne('both'),
+        pos_obra: sanitizeOne('pos_obra'),
+      },
+    }
+  }
+
+  // Compatibilidade com formato legado: { targetActiveTickets, enabledProfiles }
+  const legacyTarget = clampGoalTarget(obj.targetActiveTickets, 225)
+  const legacyEnabled = (obj.enabledProfiles && typeof obj.enabledProfiles === 'object'
+    ? obj.enabledProfiles
+    : {}) as Partial<Record<TicketsFilterProfileScope, boolean>>
+
+  return {
+    profiles: {
+      assistencia_tecnica: {
+        enabled: typeof legacyEnabled.assistencia_tecnica === 'boolean' ? legacyEnabled.assistencia_tecnica : true,
+        targetActiveTickets: legacyTarget,
+      },
+      both: {
+        enabled: typeof legacyEnabled.both === 'boolean' ? legacyEnabled.both : true,
+        targetActiveTickets: legacyTarget,
+      },
+      pos_obra: {
+        enabled: typeof legacyEnabled.pos_obra === 'boolean' ? legacyEnabled.pos_obra : false,
+        targetActiveTickets: legacyTarget,
+      },
+    },
+  }
+}
+
+async function getHomepageTicketsGoalConfig(): Promise<HomepageTicketsGoalConfig> {
+  try {
+    const res = await pool.query<{ setting_value: unknown }>(
+      `SELECT setting_value FROM application_settings WHERE setting_key = 'homepage_tickets_goal_config'`,
+    )
+    return sanitizeGoalConfig(res.rows[0]?.setting_value as Partial<HomepageTicketsGoalConfig> | undefined)
+  } catch (err) {
+    console.error('Erro ao buscar configuração da meta de chamados:', err)
+    return sanitizeGoalConfig(null)
+  }
+}
+
+interface MonthBusinessDayStatus {
+  monthKey: string
+  monthLabel: string
+  todayIso: string
+  lastBusinessDayIso: string
+  isLastBusinessDay: boolean
+  remainingBusinessDays: number
+}
+
+const MONTH_NAMES_PT = [
+  'Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho',
+  'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro',
+]
+
+async function computeMonthBusinessDayStatus(todayIso: string): Promise<MonthBusinessDayStatus> {
+  const [yearStr, monthStr] = todayIso.split('-')
+  const year = Number(yearStr)
+  const month = Number(monthStr) // 1..12
+  const lastDayNum = new Date(Date.UTC(year, month, 0)).getUTCDate()
+  const firstIso = `${yearStr}-${monthStr}-01`
+  const lastIso = `${yearStr}-${monthStr}-${String(lastDayNum).padStart(2, '0')}`
+
+  const holidays = new Set<string>()
+  const workSaturdays = new Set<string>()
+  try {
+    const calRes = await pool.query<{ date_str: string; type: string }>(
+      `SELECT to_char(date, 'YYYY-MM-DD') AS date_str, type
+       FROM work_calendar
+       WHERE date >= $1::date AND date <= $2::date`,
+      [firstIso, lastIso],
+    )
+    for (const row of calRes.rows) {
+      if (row.type === 'holiday') holidays.add(row.date_str)
+      else if (row.type === 'work_saturday') workSaturdays.add(row.date_str)
+    }
+  } catch (err) {
+    console.error('Erro ao consultar work_calendar para cálculo do último dia útil:', err)
+  }
+
+  const businessDays: string[] = []
+  for (let day = 1; day <= lastDayNum; day += 1) {
+    const iso = `${yearStr}-${monthStr}-${String(day).padStart(2, '0')}`
+    const dow = new Date(Date.UTC(year, month - 1, day)).getUTCDay() // 0=Dom .. 6=Sab
+    if (holidays.has(iso)) continue
+    if (dow >= 1 && dow <= 5) {
+      businessDays.push(iso)
+    } else if (dow === 6 && workSaturdays.has(iso)) {
+      businessDays.push(iso)
+    }
+  }
+
+  const lastBusinessDayIso = businessDays[businessDays.length - 1] ?? lastIso
+  const remainingBusinessDays = businessDays.filter((iso) => iso >= todayIso).length
+  const monthName = MONTH_NAMES_PT[month - 1] ?? monthStr
+
+  return {
+    monthKey: `${yearStr}-${monthStr}`,
+    monthLabel: `${monthName}/${yearStr}`,
+    todayIso,
+    lastBusinessDayIso,
+    isLastBusinessDay: todayIso === lastBusinessDayIso,
+    remainingBusinessDays,
+  }
+}
+
+async function queryTicketsSummaryForConfig(
+  filterConfig: HomepageTicketsFilterConfig,
+  todayDateStr: string,
+) {
+  const conditions: string[] = []
+  const values: (string | number | string[])[] = [todayDateStr]
+
+  if (filterConfig.enterprises.length > 0) {
+    values.push(filterConfig.enterprises.map((e) => e.toLowerCase()))
+    conditions.push(`lower(btrim(enterprise)) = ANY($${values.length}::text[])`)
+  }
+
+  if (filterConfig.ticketTypes.length > 0) {
+    values.push(filterConfig.ticketTypes)
+    conditions.push(`(
+      CASE
+        WHEN btrim(block) <> '' AND btrim(unit) <> '' THEN 'client'
+        WHEN btrim(block) = '' AND btrim(unit) = '' AND btrim(enterprise) <> ''
+          AND strpos(lower(source_creator_name), lower(btrim(enterprise))) > 0 THEN 'condominium'
+        ELSE NULL
+      END
+    ) = ANY($${values.length}::text[])`)
+  }
+
+  if (filterConfig.subjects.length > 0) {
+    values.push(filterConfig.subjects.map((s) => s.toLowerCase()))
+    conditions.push(`(
+      CASE WHEN source_subject_id = 16 THEN 'assistência técnica' ELSE lower(btrim(subject)) END
+    ) = ANY($${values.length}::text[])`)
+  }
+
+  if (filterConfig.fromYear !== null) {
+    values.push(filterConfig.fromYear)
+    conditions.push(`opened_at >= make_date($${values.length}::int, 1, 1)`)
+  }
+
+  const extraWhere = conditions.length > 0 ? ` AND ${conditions.join(' AND ')}` : ''
+
+  const queryResult = await pool.query<{ active_total: number; opened_this_month: number }>(
+    `SELECT
+       COUNT(*) FILTER (WHERE source_active = true)::int AS active_total,
+       COUNT(*) FILTER (WHERE opened_at >= date_trunc('month', $1::date))::int AS opened_this_month
+     FROM tickets
+     WHERE 1 = 1 ${extraWhere}`,
+    values,
+  )
+
+  const parts: string[] = []
+  if (filterConfig.enterprises.length > 0) {
+    parts.push(filterConfig.enterprises.length === 1 ? filterConfig.enterprises[0] : `${filterConfig.enterprises.length} obras`)
+  }
+  if (filterConfig.ticketTypes.length === 1) {
+    parts.push(filterConfig.ticketTypes[0] === 'client' ? 'Clientes' : 'Condomínios')
+  }
+  if (filterConfig.subjects.length > 0) {
+    parts.push(filterConfig.subjects.length === 1 ? filterConfig.subjects[0] : `${filterConfig.subjects.length} assuntos`)
+  }
+  if (filterConfig.fromYear !== null) {
+    parts.push(`desde ${filterConfig.fromYear}`)
+  }
+
+  return {
+    active_total: queryResult.rows[0]?.active_total ?? 0,
+    opened_this_month: queryResult.rows[0]?.opened_this_month ?? 0,
+    filter_applied: parts.length > 0,
+    filter_summary: parts.length > 0 ? parts.join(' · ') : null,
+  }
+}
+
 router.use(requireAuth)
 
 router.get('/summary', async (req, res, next) => {
@@ -125,6 +351,13 @@ router.get('/summary', async (req, res, next) => {
     const canAccess = (key: string) => user.role === 'admin' || accessSet.has(key)
 
     // 2. Coleta paralela de indicadores com isolamento de erros
+    const [goalConfig, monthBusinessStatus] = await Promise.all([
+      getHomepageTicketsGoalConfig(),
+      computeMonthBusinessDayStatus(todayDateStr),
+    ])
+    const profileGoal = goalConfig.profiles[profileScope]
+    const goalEnabledForUser = Boolean(profileGoal.enabled)
+
     const [
       ticketsSummary,
       scheduleCount,
@@ -133,74 +366,11 @@ router.get('/summary', async (req, res, next) => {
       absencesToday,
       personalTasks,
     ] = await Promise.all([
-      // Tickets
-      canAccess('tickets')
+      // Tickets (coleta se usuário acessa Chamados OU se a meta está ativa para o perfil dele)
+      canAccess('tickets') || goalEnabledForUser
         ? (async () => {
             const allConfigs = await getHomepageTicketsFilterConfigs()
-            const filterConfig = allConfigs[profileScope]
-            const conditions: string[] = []
-            const values: (string | number | string[])[] = [todayDateStr]
-
-            if (filterConfig.enterprises.length > 0) {
-              values.push(filterConfig.enterprises.map((e) => e.toLowerCase()))
-              conditions.push(`lower(btrim(enterprise)) = ANY($${values.length}::text[])`)
-            }
-
-            if (filterConfig.ticketTypes.length > 0) {
-              values.push(filterConfig.ticketTypes)
-              conditions.push(`(
-                CASE
-                  WHEN btrim(block) <> '' AND btrim(unit) <> '' THEN 'client'
-                  WHEN btrim(block) = '' AND btrim(unit) = '' AND btrim(enterprise) <> ''
-                    AND strpos(lower(source_creator_name), lower(btrim(enterprise))) > 0 THEN 'condominium'
-                  ELSE NULL
-                END
-              ) = ANY($${values.length}::text[])`)
-            }
-
-            if (filterConfig.subjects.length > 0) {
-              values.push(filterConfig.subjects.map((s) => s.toLowerCase()))
-              conditions.push(`(
-                CASE WHEN source_subject_id = 16 THEN 'assistência técnica' ELSE lower(btrim(subject)) END
-              ) = ANY($${values.length}::text[])`)
-            }
-
-            if (filterConfig.fromYear !== null) {
-              values.push(filterConfig.fromYear)
-              conditions.push(`opened_at >= make_date($${values.length}::int, 1, 1)`)
-            }
-
-            const extraWhere = conditions.length > 0 ? ` AND ${conditions.join(' AND ')}` : ''
-
-            const queryResult = await pool.query<{ active_total: number; opened_this_month: number }>(
-              `SELECT
-                 COUNT(*) FILTER (WHERE source_active = true)::int AS active_total,
-                 COUNT(*) FILTER (WHERE opened_at >= date_trunc('month', $1::date))::int AS opened_this_month
-               FROM tickets
-               WHERE 1 = 1 ${extraWhere}`,
-              values,
-            )
-
-            const parts: string[] = []
-            if (filterConfig.enterprises.length > 0) {
-              parts.push(filterConfig.enterprises.length === 1 ? filterConfig.enterprises[0] : `${filterConfig.enterprises.length} obras`)
-            }
-            if (filterConfig.ticketTypes.length === 1) {
-              parts.push(filterConfig.ticketTypes[0] === 'client' ? 'Clientes' : 'Condomínios')
-            }
-            if (filterConfig.subjects.length > 0) {
-              parts.push(filterConfig.subjects.length === 1 ? filterConfig.subjects[0] : `${filterConfig.subjects.length} assuntos`)
-            }
-            if (filterConfig.fromYear !== null) {
-              parts.push(`desde ${filterConfig.fromYear}`)
-            }
-
-            return {
-              active_total: queryResult.rows[0]?.active_total ?? 0,
-              opened_this_month: queryResult.rows[0]?.opened_this_month ?? 0,
-              filter_applied: parts.length > 0,
-              filter_summary: parts.length > 0 ? parts.join(' · ') : null,
-            }
+            return queryTicketsSummaryForConfig(allConfigs[profileScope], todayDateStr)
           })().catch((err) => {
             console.error('Erro ao consultar resumo de tickets:', err)
             return { active_total: 0, opened_this_month: 0, filter_applied: false, filter_summary: null }
@@ -346,11 +516,26 @@ router.get('/summary', async (req, res, next) => {
         displayName: user.displayName,
         role: user.role,
       },
-      tickets: ticketsSummary
+      tickets: canAccess('tickets') && ticketsSummary
         ? {
             activeTotal: ticketsSummary.active_total,
             openedThisMonth: ticketsSummary.opened_this_month,
             filterApplied: ticketsSummary.filter_applied,
+            filterSummary: ticketsSummary.filter_summary,
+          }
+        : null,
+      ticketsGoal: goalEnabledForUser && ticketsSummary
+        ? {
+            enabled: true,
+            targetActiveTickets: profileGoal.targetActiveTickets,
+            currentActiveTickets: ticketsSummary.active_total,
+            remainingToTarget: Math.max(0, ticketsSummary.active_total - profileGoal.targetActiveTickets),
+            isAchieved: ticketsSummary.active_total <= profileGoal.targetActiveTickets,
+            monthKey: monthBusinessStatus.monthKey,
+            monthLabel: monthBusinessStatus.monthLabel,
+            lastBusinessDayIso: monthBusinessStatus.lastBusinessDayIso,
+            isLastBusinessDay: monthBusinessStatus.isLastBusinessDay,
+            remainingBusinessDays: monthBusinessStatus.remainingBusinessDays,
             filterSummary: ticketsSummary.filter_summary,
           }
         : null,
@@ -404,6 +589,100 @@ router.get('/summary', async (req, res, next) => {
 
     homeSummaryCache.set(cacheKey, { payload: responsePayload, expiresAt: Date.now() + 20_000 })
     res.json(responsePayload)
+  } catch (error) {
+    next(error)
+  }
+})
+
+router.get('/tickets-goal-config', requireAdmin, async (_req, res, next) => {
+  try {
+    const todayDateStr = new Intl.DateTimeFormat('en-CA', {
+      timeZone: programmingTimeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date())
+
+    const [config, filterConfigs, monthStatus] = await Promise.all([
+      getHomepageTicketsGoalConfig(),
+      getHomepageTicketsFilterConfigs(),
+      computeMonthBusinessDayStatus(todayDateStr),
+    ])
+
+    const [atSummary, bothSummary, poSummary] = await Promise.all([
+      queryTicketsSummaryForConfig(filterConfigs.assistencia_tecnica, todayDateStr),
+      queryTicketsSummaryForConfig(filterConfigs.both, todayDateStr),
+      queryTicketsSummaryForConfig(filterConfigs.pos_obra, todayDateStr),
+    ])
+
+    res.json({
+      config,
+      monthStatus,
+      currentActiveTicketsByProfile: {
+        assistencia_tecnica: atSummary.active_total,
+        both: bothSummary.active_total,
+        pos_obra: poSummary.active_total,
+      },
+    })
+  } catch (error) {
+    next(error)
+  }
+})
+
+const singleProfileGoalSchema = z.object({
+  enabled: z.boolean(),
+  targetActiveTickets: z.number().int().min(0).max(100_000),
+})
+
+const ticketsGoalConfigSchema = z.object({
+  profiles: z.object({
+    assistencia_tecnica: singleProfileGoalSchema,
+    both: singleProfileGoalSchema,
+    pos_obra: singleProfileGoalSchema,
+  }),
+})
+
+router.put('/tickets-goal-config', requireAdmin, async (req, res, next) => {
+  const parsed = ticketsGoalConfigSchema.safeParse(req.body)
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Configuração de meta inválida. Informe metas inteiras válidas para cada perfil.' })
+    return
+  }
+
+  try {
+    const user = req.session.user!
+    const cleanConfig = sanitizeGoalConfig(parsed.data)
+
+    await pool.query(
+      `INSERT INTO application_settings (setting_key, setting_value, updated_at, updated_by)
+       VALUES ('homepage_tickets_goal_config', $1::jsonb, now(), $2::bigint)
+       ON CONFLICT (setting_key)
+       DO UPDATE SET setting_value = EXCLUDED.setting_value, updated_at = now(), updated_by = EXCLUDED.updated_by`,
+      [JSON.stringify(cleanConfig), user.id],
+    )
+
+    invalidateHomeSummaryCache()
+    void broadcastSyncEvent({ scope: 'settings', action: 'homepage_tickets_goal_updated' })
+    void broadcastSyncEvent({ scope: 'tickets', action: 'homepage_tickets_goal_updated' })
+
+    const p = cleanConfig.profiles
+    const summaryParts = [
+      `AT: ${p.assistencia_tecnica.enabled ? `≤ ${p.assistencia_tecnica.targetActiveTickets}` : 'desativada'}`,
+      `Ambos: ${p.both.enabled ? `≤ ${p.both.targetActiveTickets}` : 'desativada'}`,
+      `Pós-obra: ${p.pos_obra.enabled ? `≤ ${p.pos_obra.targetActiveTickets}` : 'desativada'}`,
+    ]
+
+    await recordAuditLog({
+      actorUserId: user.id,
+      actorName: user.displayName,
+      action: 'settings_update',
+      resourceType: 'system_settings',
+      resourceId: 'homepage_tickets_goal_config',
+      summary: `Atualizou metas mensais de chamados ativos (${summaryParts.join(' | ')}).`,
+      metadata: { ...cleanConfig },
+    })
+
+    res.json({ success: true, config: cleanConfig })
   } catch (error) {
     next(error)
   }

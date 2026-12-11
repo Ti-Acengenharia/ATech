@@ -32,6 +32,7 @@ import {
 } from 'lucide-react'
 import { apiRequest } from './api/client'
 import { useLiveSync } from './api/liveSync'
+import TicketsGoalBanner, { type TicketsGoalStatus } from './TicketsGoalBanner'
 import './HomeDashboard.css'
 
 export type AdminPage =
@@ -167,6 +168,7 @@ interface HomeSummaryData {
     filterApplied?: boolean
     filterSummary?: string | null
   } | null
+  ticketsGoal?: TicketsGoalStatus | null
   schedule: {
     totalToday: number
     collaboratorsCount: number
@@ -315,7 +317,7 @@ export default function HomeDashboard({
     loadHomeSummary()
   }, [loadHomeSummary, profilesKey])
 
-  useLiveSync(['programming', 'tickets', 'collaborators', 'legal-processes'], () => {
+  useLiveSync(['programming', 'tickets', 'collaborators', 'legal-processes', 'settings'], () => {
     loadHomeSummary()
   })
 
@@ -708,6 +710,14 @@ export default function HomeDashboard({
           </div>
         )}
       </section>
+
+      {/* 1.5. MEDIDOR DE META MENSAL DE CHAMADOS ATIVOS */}
+      {summary?.ticketsGoal?.enabled && (
+        <TicketsGoalBanner
+          goal={summary.ticketsGoal}
+          onOpenTickets={canAccessTickets ? () => onOpenPage('tickets') : undefined}
+        />
+      )}
 
       {/* 2. RADAR OPERACIONAL EM TEMPO REAL (KPIs) */}
       <section className="home-kpis-grid" aria-label="Indicadores operacionais em tempo real">

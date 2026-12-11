@@ -1,4 +1,5 @@
 import { Suspense, lazy, memo, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent, type PointerEvent } from 'react'
+import { createPortal } from 'react-dom'
 import {
   ArrowLeft,
   ArrowDown,
@@ -1325,7 +1326,7 @@ export default function TicketBoardPage({
       </div>
 
       {/* Modal para Adicionar Chamado por Protocolo */}
-      {showProtocolModal && (
+      {showProtocolModal && typeof document !== 'undefined' && createPortal(
         <div className="protocol-lookup-modal-backdrop" onClick={() => setShowProtocolModal(false)}>
           <div className="protocol-lookup-modal" onClick={(e) => e.stopPropagation()}>
             <header className="modal-header">
@@ -1377,11 +1378,12 @@ export default function TicketBoardPage({
               </footer>
             </form>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
 
       {/* Modal Compacto e Animado de Filtros de Chamados */}
-      {filtersExpanded && (
+      {filtersExpanded && typeof document !== 'undefined' && createPortal(
         <div className="ticket-filters-modal-backdrop" onClick={() => setFiltersExpanded(false)}>
           <div className="ticket-filters-modal-dialog" onClick={(e) => e.stopPropagation()}>
             <header className="ticket-filters-modal-header">
@@ -1631,7 +1633,8 @@ export default function TicketBoardPage({
               </button>
             </footer>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
 
       {notice && <div className={`notice notice-${notice.kind}`} role="status"><span>{notice.kind === 'success' ? <Check size={16} /> : <CircleAlert size={16} />}</span>{notice.text}<button type="button" aria-label="Fechar aviso" onClick={() => setNotice(null)}>×</button></div>}

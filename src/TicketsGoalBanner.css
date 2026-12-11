@@ -1,0 +1,357 @@
+.tickets-goal-confetti-canvas {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  pointer-events: none;
+  z-index: 3000;
+}
+
+@keyframes ticketsGoalShimmer {
+  0% {
+    background-position: -220% 0;
+  }
+  100% {
+    background-position: 220% 0;
+  }
+}
+
+@keyframes ticketsGoalPulse {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(1.38);
+    opacity: 0.55;
+  }
+}
+
+@keyframes ticketsGoalGlow {
+  0%, 100% {
+    box-shadow: 0 6px 22px rgba(16, 185, 129, 0.16);
+  }
+  50% {
+    box-shadow: 0 8px 28px rgba(16, 185, 129, 0.28);
+  }
+}
+
+.tickets-goal-banner {
+  --goal-accent: #16a34a;
+  --goal-accent-2: #22c55e;
+  --goal-bg: linear-gradient(135deg, #f0fdf4 0%, #ffffff 65%);
+  --goal-border: #bbf7d0;
+  --goal-icon-bg: #dcfce7;
+  --goal-icon-color: #15803d;
+  --goal-pill-bg: #dcfce7;
+  --goal-pill-color: #166534;
+
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px 20px;
+  border-radius: 14px;
+  border: 1px solid var(--goal-border);
+  background: var(--goal-bg);
+  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.05);
+  transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.2s ease;
+}
+
+.tickets-goal-banner.is-clickable {
+  cursor: pointer;
+}
+
+.tickets-goal-banner.is-clickable:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 8px 22px rgba(15, 23, 42, 0.08);
+}
+
+/* Estados de cor e clima */
+.tickets-goal-banner.is-celebration {
+  --goal-accent: #059669;
+  --goal-accent-2: #34d399;
+  --goal-bg: linear-gradient(135deg, #ecfdf5 0%, #f0fdf4 48%, #ffffff 100%);
+  --goal-border: #6ee7b7;
+  --goal-icon-bg: #d1fae5;
+  --goal-icon-color: #047857;
+  --goal-pill-bg: #059669;
+  --goal-pill-color: #ffffff;
+  animation: ticketsGoalGlow 2.4s ease-in-out infinite;
+}
+
+.tickets-goal-banner.is-great {
+  --goal-accent: #16a34a;
+  --goal-accent-2: #4ade80;
+  --goal-bg: linear-gradient(135deg, #f0fdf4 0%, #ffffff 70%);
+  --goal-border: #86efac;
+  --goal-icon-bg: #dcfce7;
+  --goal-icon-color: #15803d;
+  --goal-pill-bg: #dcfce7;
+  --goal-pill-color: #166534;
+}
+
+.tickets-goal-banner.is-close {
+  --goal-accent: #0284c7;
+  --goal-accent-2: #2dd4bf;
+  --goal-bg: linear-gradient(135deg, #f0f9ff 0%, #f0fdfa 55%, #ffffff 100%);
+  --goal-border: #99f6e4;
+  --goal-icon-bg: #e0f2fe;
+  --goal-icon-color: #0369a1;
+  --goal-pill-bg: #e0f2fe;
+  --goal-pill-color: #075985;
+}
+
+.tickets-goal-banner.is-warn {
+  --goal-accent: #d97706;
+  --goal-accent-2: #fbbf24;
+  --goal-bg: linear-gradient(135deg, #fffbeb 0%, #ffffff 72%);
+  --goal-border: #fde68a;
+  --goal-icon-bg: #fef3c7;
+  --goal-icon-color: #b45309;
+  --goal-pill-bg: #fef3c7;
+  --goal-pill-color: #92400e;
+}
+
+.tickets-goal-banner.is-alert {
+  --goal-accent: #dc2626;
+  --goal-accent-2: #fb7185;
+  --goal-bg: linear-gradient(135deg, #fef2f2 0%, #ffffff 72%);
+  --goal-border: #fecaca;
+  --goal-icon-bg: #fee2e2;
+  --goal-icon-color: #b91c1c;
+  --goal-pill-bg: #fee2e2;
+  --goal-pill-color: #991b1b;
+}
+
+.tickets-goal-banner.is-missed {
+  --goal-accent: #64748b;
+  --goal-accent-2: #94a3b8;
+  --goal-bg: linear-gradient(135deg, #fef2f2 0%, #f8fafc 60%, #ffffff 100%);
+  --goal-border: #fca5a5;
+  --goal-icon-bg: #fee2e2;
+  --goal-icon-color: #b91c1c;
+  --goal-pill-bg: #b91c1c;
+  --goal-pill-color: #ffffff;
+}
+
+.tickets-goal-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  flex-wrap: wrap;
+}
+
+.tickets-goal-lead {
+  display: flex;
+  align-items: flex-start;
+  gap: 13px;
+  flex: 1 1 360px;
+  min-width: 0;
+}
+
+.tickets-goal-icon-box {
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  background: var(--goal-icon-bg);
+  color: var(--goal-icon-color);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  border: 1px solid rgba(15, 23, 42, 0.06);
+}
+
+.tickets-goal-copy {
+  min-width: 0;
+  flex: 1;
+}
+
+.tickets-goal-eyebrow-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+
+.tickets-goal-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.55px;
+  color: #475569;
+}
+
+.tickets-goal-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--goal-pill-bg);
+  color: var(--goal-pill-color);
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.tickets-goal-pulse-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: currentColor;
+  display: inline-block;
+  animation: ticketsGoalPulse 1.8s ease-in-out infinite;
+}
+
+.tickets-goal-banner.is-missed .tickets-goal-pulse-dot {
+  animation: none;
+}
+
+.tickets-goal-closing-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #e2e8f0;
+  color: #334155;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.tickets-goal-copy h3 {
+  margin: 0;
+  font-size: 15.5px;
+  font-weight: 800;
+  color: #0f172a;
+  line-height: 1.25;
+}
+
+.tickets-goal-copy p {
+  margin: 3px 0 0;
+  font-size: 12px;
+  color: #475569;
+  line-height: 1.4;
+}
+
+.tickets-goal-numbers {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.tickets-goal-metric {
+  min-width: 88px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.88);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+}
+
+.tickets-goal-metric span {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  color: #64748b;
+}
+
+.tickets-goal-metric strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 18px;
+  font-weight: 800;
+  color: #0f172a;
+  line-height: 1.1;
+}
+
+.tickets-goal-metric.is-target strong {
+  color: #1e3a8a;
+}
+
+.tickets-goal-metric.is-positive strong {
+  color: #059669;
+}
+
+.tickets-goal-metric.is-remaining strong {
+  color: var(--goal-accent);
+}
+
+.tickets-goal-meter-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tickets-goal-meter-track {
+  height: 11px;
+  width: 100%;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.2);
+  overflow: hidden;
+  position: relative;
+}
+
+.tickets-goal-meter-fill {
+  height: 100%;
+  border-radius: 999px;
+  background-image: linear-gradient(
+    90deg,
+    var(--goal-accent) 0%,
+    var(--goal-accent-2) 50%,
+    var(--goal-accent) 100%
+  );
+  background-size: 220% 100%;
+  transition: width 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+  animation: ticketsGoalShimmer 2.8s linear infinite;
+}
+
+.tickets-goal-banner.is-missed .tickets-goal-meter-fill {
+  animation: none;
+  background: #cbd5e1;
+}
+
+.tickets-goal-meter-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  color: #64748b;
+}
+
+.tickets-goal-meter-meta strong {
+  color: #1e293b;
+}
+
+@media (max-width: 768px) {
+  .tickets-goal-banner {
+    padding: 14px;
+  }
+
+  .tickets-goal-numbers {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .tickets-goal-metric {
+    min-width: 0;
+    padding: 7px 8px;
+  }
+
+  .tickets-goal-metric strong {
+    font-size: 15.5px;
+  }
+}
