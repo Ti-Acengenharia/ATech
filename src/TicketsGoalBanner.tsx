@@ -192,7 +192,7 @@ function evaluateGoalVisual(goal: TicketsGoalStatus): {
         headline: `Parabéns! Encerramos ${goal.monthLabel} dentro da meta`,
         subtext:
           marginBelow > 0
-            ? `Fechamos o último dia útil com ${current} chamados ativos (${marginBelow} abaixo da meta de ${target}).`
+            ? `Fechamos o último dia útil com ${current} ${current === 1 ? 'chamado ativo' : 'chamados ativos'} (${marginBelow} abaixo da meta de ${target}).`
             : `Fechamos o último dia útil exatamente na meta de ${target} chamados ativos!`,
         progressPct: 100,
       }
@@ -201,7 +201,7 @@ function evaluateGoalVisual(goal: TicketsGoalStatus): {
       state: 'missed',
       badgeText: 'Meta não atingida',
       headline: `Não conseguimos atingir a meta de ${goal.monthLabel}`,
-      subtext: `Encerramos o último dia útil com ${current} chamados ativos — faltaram ${diff} para a meta de ${target}.`,
+      subtext: `Encerramos o último dia útil com ${current} ${current === 1 ? 'chamado ativo' : 'chamados ativos'} — ${diff === 1 ? 'faltou 1' : `faltaram ${diff}`} para a meta de ${target}.`,
       progressPct: Math.max(8, Math.min(92, Math.round((target / Math.max(current, 1)) * 100))),
     }
   }
@@ -212,7 +212,7 @@ function evaluateGoalVisual(goal: TicketsGoalStatus): {
       state: 'great',
       badgeText: 'Dentro da meta',
       headline: marginBelow > 0
-        ? `Excelente ritmo! Estamos ${marginBelow} chamado(s) abaixo da meta`
+        ? `Excelente ritmo! Estamos ${marginBelow} ${marginBelow === 1 ? 'chamado' : 'chamados'} abaixo da meta`
         : `Na marca! Estamos exatamente na meta de ${target} chamados`,
       subtext: `Mantenha o saldo em até ${target} chamados ativos até o último dia útil (${formatDateBr(goal.lastBusinessDayIso)}).`,
       progressPct: 100,
@@ -243,7 +243,11 @@ function evaluateGoalVisual(goal: TicketsGoalStatus): {
       state: 'warn',
       badgeText: 'Em progresso',
       headline: `Faltam ${diff} chamados para atingir a meta de ${target}`,
-      subtext: `Saldo atual de ${current} chamados ativos. Faltam ${goal.remainingBusinessDays} dia(s) útil(eis) até o fechamento.`,
+      subtext: `Saldo atual de ${current} chamados ativos. ${
+        goal.remainingBusinessDays === 1
+          ? 'Falta 1 dia útil'
+          : `Faltam ${goal.remainingBusinessDays} dias úteis`
+      } até o fechamento.`,
       progressPct,
     }
   }
@@ -383,7 +387,7 @@ export default function TicketsGoalBanner({
             <span>
               Fechamento no último dia útil: <strong>{formatDateBr(goal.lastBusinessDayIso)}</strong>
               {!goal.isLastBusinessDay && goal.remainingBusinessDays > 0
-                ? ` (${goal.remainingBusinessDays} dia${goal.remainingBusinessDays === 1 ? '' : 's'} útil${goal.remainingBusinessDays === 1 ? '' : 'eis'} restante${goal.remainingBusinessDays === 1 ? '' : 's'})`
+                ? ` (${goal.remainingBusinessDays} ${goal.remainingBusinessDays === 1 ? 'dia útil restante' : 'dias úteis restantes'})`
                 : ''}
             </span>
             <span>

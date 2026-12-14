@@ -403,7 +403,7 @@ export async function generateSchedulePdf({
       doc.setTextColor(215, 232, 247)
       doc.setFontSize(8)
       doc.text(
-        `${totalEvents} atividades · ${scheduledStaffCount} colaboradores escalados`,
+        `${totalEvents} ${totalEvents === 1 ? 'atividade' : 'atividades'} · ${scheduledStaffCount} ${scheduledStaffCount === 1 ? 'colaborador escalado' : 'colaboradores escalados'}`,
         textX,
         33,
       )
@@ -435,7 +435,7 @@ export async function generateSchedulePdf({
     doc.setFontSize(8)
     doc.setTextColor(77, 105, 129)
     doc.text(
-      continued ? 'CONTINUAÇÃO' : `${group.people.filter((p) => p.appointments.length).length} colaboradores`,
+      continued ? 'CONTINUAÇÃO' : (() => { const c = group.people.filter((p) => p.appointments.length).length; return `${c} ${c === 1 ? 'colaborador' : 'colaboradores'}` })(),
       pageWidth - margin - 3,
       y + 6,
       { align: 'right' },

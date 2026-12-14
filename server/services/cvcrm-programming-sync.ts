@@ -903,7 +903,7 @@ export async function runCvcrmProgrammingCommentSync(
 
     const summaryMsg =
       errors.length === 0
-        ? `Sincronização concluída com sucesso: ${ticketsSynced} chamado(s) atualizado(s) no CVCRM (${itemsSynced} programação(ões)).`
+        ? `Sincronização concluída com sucesso: ${ticketsSynced} ${ticketsSynced === 1 ? 'chamado atualizado' : 'chamados atualizados'} no CVCRM (${itemsSynced} ${itemsSynced === 1 ? 'programação' : 'programações'}).`
         : `Sincronização parcial: ${ticketsSynced} chamado(s) enviado(s) e ${errors.length} falha(s) (${errors[0].protocol}: ${errors[0].error}).`
 
     await updateLastRunMetadata({

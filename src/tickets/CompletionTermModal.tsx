@@ -619,7 +619,7 @@ export default function CompletionTermModal({
             ) : null}
             {cvcrmResult?.photosCvcrmStatus === 'sent' && (cvcrmResult.photosSentCount ?? 0) > 0 ? (
               <p style={{ color: '#15803d', fontWeight: 600, marginTop: '4px' }}>
-                + {cvcrmResult.photosSentCount} foto(s) de execução/finalização enviadas em comentário separado ao CVCRM!
+                + {cvcrmResult.photosSentCount} {cvcrmResult.photosSentCount === 1 ? 'foto de execução/finalização enviada' : 'fotos de execução/finalização enviadas'} em comentário separado ao CVCRM!
               </p>
             ) : cvcrmResult?.photosCvcrmStatus === 'error' ? (
               <p className="form-error" role="alert" style={{ marginTop: '6px' }}>

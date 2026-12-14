@@ -284,7 +284,8 @@ async function createSchedulePdf(date: string, programmingType: 'general' | 'for
       document.text(dateLabel, textX, 24)
       document.setTextColor(215, 232, 247)
       document.setFontSize(8)
-      document.text(`${dayEvents} atividades · ${groups.reduce((total, group) => total + group.people.filter((person) => person.appointments.length).length, 0)} colaboradores escalados`, textX, 33)
+      const scheduledCollabCount = groups.reduce((total, group) => total + group.people.filter((person) => person.appointments.length).length, 0)
+      document.text(`${dayEvents} ${dayEvents === 1 ? 'atividade' : 'atividades'} · ${scheduledCollabCount} ${scheduledCollabCount === 1 ? 'colaborador escalado' : 'colaboradores escalados'}`, textX, 33)
       y = 53
     } else {
       y = 18
@@ -308,7 +309,8 @@ async function createSchedulePdf(date: string, programmingType: 'general' | 'for
     document.setFont('helvetica', 'normal')
     document.setFontSize(8)
     document.setTextColor(77, 105, 129)
-    document.text(continued ? 'CONTINUAÇÃO' : `${group.people.filter((person) => person.appointments.length).length} colaboradores`, pageWidth - margin - 3, y + 6, { align: 'right' })
+    const groupCollabCount = group.people.filter((person) => person.appointments.length).length
+    document.text(continued ? 'CONTINUAÇÃO' : `${groupCollabCount} ${groupCollabCount === 1 ? 'colaborador' : 'colaboradores'}`, pageWidth - margin - 3, y + 6, { align: 'right' })
     y += 13
   }
 
@@ -1152,7 +1154,7 @@ export default function ProgrammingPage({
             <strong>
               {globalSearchLoading
                 ? `Buscando programações para “${cleaned}”...`
-                : `${globalSearchResults.length} programação(ões) encontrada(s) no histórico para “${cleaned}”`}
+                : `${globalSearchResults.length} ${globalSearchResults.length === 1 ? 'programação encontrada' : 'programações encontradas'} no histórico para “${cleaned}”`}
             </strong>
           </div>
           <div className="programming-global-search-actions">

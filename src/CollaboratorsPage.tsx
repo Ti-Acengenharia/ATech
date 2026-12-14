@@ -1791,7 +1791,7 @@ export default function CollaboratorsPage({
   async function deleteCollaborator(id: string, name: string) {
     const collaborator = collaborators.find((person) => person.id === id)
     const scheduleWarning = collaborator?.programming_count
-      ? `\n\nAs ${collaborator.programming_count} programação(ões) vinculada(s) também serão removidas da agenda. O histórico dos chamados será preservado.`
+      ? `\n\n${collaborator.programming_count === 1 ? 'A programação vinculada também será removida' : `As ${collaborator.programming_count} programações vinculadas também serão removidas`} da agenda. O histórico dos chamados será preservado.`
       : ''
     if (!window.confirm(`Excluir permanentemente o cadastro de ${name}? Os dados pessoais e foto serão removidos.${scheduleWarning}`)) return
 

@@ -8,7 +8,7 @@ import { syncStockUnitsFromCvcrm } from '../services/stock-units.js'
 
 export const MANDATORY_INSPECTION_ITEMS = [
   { key: 'esquadrias_madeira', label: 'Esquadrias de madeira' },
-  { key: 'esquadrias_aluminio', label: 'Esquadrias de aluminio' },
+  { key: 'esquadrias_aluminio', label: 'Esquadrias de alumínio' },
   { key: 'pisos_revestimentos', label: 'Pisos e Revestimentos' },
   { key: 'metais', label: 'Metais' },
   { key: 'loucas', label: 'Louças' },

@@ -842,7 +842,7 @@ export default function MaintenancesPage() {
                           onChange={(e) => handlePeriodicityChange(planForm.periodicityValue, e.target.value as PeriodicityUnit)}
                         >
                           <option value="days">Dia(s)</option>
-                          <option value="months">Mês(es)</option>
+                          <option value="months">Mês / Meses</option>
                           <option value="years">Ano(s)</option>
                         </select>
                       </div>

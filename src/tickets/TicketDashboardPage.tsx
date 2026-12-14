@@ -569,7 +569,7 @@ export default function TicketDashboardPage({
 
   function exportMonthlyToCsv() {
     if (!filteredAndSortedMonths.length) return
-    const headers = ['Ano', 'Mes', 'Criados', 'Finalizados', 'Cancelados', 'Finalizados_Cancelados', 'Saldo']
+    const headers = ['Ano', 'Mês', 'Criados', 'Finalizados', 'Cancelados', 'Finalizados_Cancelados', 'Saldo']
     const rows = filteredAndSortedMonths.map((m) => [
       m.year,
       `"${formatMonth(m.month)}"`,

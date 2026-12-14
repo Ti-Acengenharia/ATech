@@ -132,7 +132,7 @@ export default function WarrantyManagementPage() {
             </tbody>
           </table>
         </div>
-        <footer className="table-footer"><span><ShieldCheck size={14} /> As regras são aplicadas aos chamados atuais e futuros do assunto Assistência técnica.</span><span>{filtered.length} item(ns)</span></footer>
+        <footer className="table-footer"><span><ShieldCheck size={14} /> As regras são aplicadas aos chamados atuais e futuros do assunto Assistência técnica.</span><span>{filtered.length} {filtered.length === 1 ? 'item' : 'itens'}</span></footer>
       </section>
     </section>
   )

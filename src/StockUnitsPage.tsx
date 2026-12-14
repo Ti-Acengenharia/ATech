@@ -110,7 +110,7 @@ export interface UnitInspection {
 
 const INSPECTION_ITEMS_CATALOG = [
   { key: 'esquadrias_madeira', name: 'Esquadrias de madeira' },
-  { key: 'esquadrias_aluminio', name: 'Esquadrias de aluminio' },
+  { key: 'esquadrias_aluminio', name: 'Esquadrias de alumínio' },
   { key: 'pisos_revestimentos', name: 'Pisos e Revestimentos' },
   { key: 'metais', name: 'Metais' },
   { key: 'loucas', name: 'Louças' },

@@ -236,8 +236,8 @@ export async function generateVisitDeclarationPdf(options: {
     const openDate = options.openedDateBr || '____/____/________'
     bodyText =
       `Eu ______________________________________________________, documento n.º ________________________, ` +
-      `empreendimento ${ent}, bloco ${blk}, unidade ${uni} declaro para os devidos fins que ` +
-      `foi realizado visita técnica pelo colaborador da Ac Engenharia no dia ____/____/________, ` +
+      `empreendimento ${ent}, bloco ${blk}, unidade ${uni}, declaro para os devidos fins que ` +
+      `foi realizada visita técnica pelo colaborador da AC Engenharia no dia ____/____/________, ` +
       `referente ao chamado protocolo n.º ${proto} que teve como data de abertura ${openDate}.`
   } else {
     const cName = options.clientName || '____________________________'
@@ -249,8 +249,8 @@ export async function generateVisitDeclarationPdf(options: {
     const proto = options.ticket?.protocol || '-'
     const oDate = options.openedDateBr || '-'
     bodyText =
-      `Eu ${cName}, documento n.º ${cDoc}, empreendimento ${ent}, bloco ${blk}, unidade ${uni} ` +
-      `declaro para os devidos fins que foi realizado visita técnica pelo colaborador da Ac Engenharia ` +
+      `Eu ${cName}, documento n.º ${cDoc}, empreendimento ${ent}, bloco ${blk}, unidade ${uni}, ` +
+      `declaro para os devidos fins que foi realizada visita técnica pelo colaborador da AC Engenharia ` +
       `no dia ${vDate}, referente ao chamado protocolo n.º ${proto} que teve como data de abertura ${oDate}.`
   }
 

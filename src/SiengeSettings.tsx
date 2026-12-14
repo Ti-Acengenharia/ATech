@@ -127,7 +127,7 @@ export default function SiengeSettings() {
       setSettings((current) => ({ ...current, requestCountToday: result.requestCountToday }))
       setNotice({
         kind: 'success',
-        text: `Consulta autorizada no centro de custo ${result.costCenterId}. O Sienge retornou ${result.returnedItems} item(ns) na amostra e a requisição foi contabilizada.`,
+        text: `Consulta autorizada no centro de custo ${result.costCenterId}. O Sienge retornou ${result.returnedItems} ${result.returnedItems === 1 ? 'item' : 'itens'} na amostra e a requisição foi contabilizada.`,
       })
     } catch (error) {
       setNotice({
@@ -287,7 +287,7 @@ export default function SiengeSettings() {
           <div className="sienge-usage-row">
             <div>
               <strong>Consumo de hoje: {settings.requestCountToday} / {settings.dailyRequestLimit}</strong>
-              <span>{remaining} requisição(ões) restante(s) · {settings.mappedCostCenterCount} centro(s) associado(s) a locais · data local {settings.usageDate || '—'}</span>
+              <span>{remaining} {remaining === 1 ? 'requisição restante' : 'requisições restantes'} · {settings.mappedCostCenterCount} {settings.mappedCostCenterCount === 1 ? 'centro associado' : 'centros associados'} a locais · data local {settings.usageDate || '—'}</span>
             </div>
             {settings.updatedByName && (
               <small>Configuração atualizada por {settings.updatedByName}{settings.updatedAt ? ` em ${new Date(settings.updatedAt).toLocaleString('pt-BR')}` : ''}.</small>

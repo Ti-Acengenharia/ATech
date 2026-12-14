@@ -1452,7 +1452,7 @@ export default function LegalProcessesPage({
               setActiveTab('board')
               setNotice({
                 kind: 'success',
-                text: `Importação concluída: ${result.importedCount} cartão(ões) criado(s), ${result.skippedCount} ignorado(s) e ${result.statusesCreated} fase(s) criada(s).`,
+                text: `Importação concluída: ${result.importedCount} ${result.importedCount === 1 ? 'cartão criado' : 'cartões criados'}, ${result.skippedCount} ${result.skippedCount === 1 ? 'ignorado' : 'ignorados'} e ${result.statusesCreated} ${result.statusesCreated === 1 ? 'fase criada' : 'fases criadas'}.`,
               })
             }}
           />

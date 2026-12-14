@@ -557,7 +557,7 @@ router.delete('/statuses/:id', async (req, res, next) => {
       action: 'legal_status_deleted',
       resourceType: 'legal_process_status',
       resourceId: String(statusId.data),
-      summary: `Fase jurídica excluída: ${existingStatus.rows[0].name}${targetStatusId ? ` (migrados ${inUseCount} registro(s))` : ''}`,
+      summary: `Fase jurídica excluída: ${existingStatus.rows[0].name}${targetStatusId ? ` (${inUseCount === 1 ? 'migrado 1 registro' : `migrados ${inUseCount} registros`})` : ''}`,
       metadata: { statusName: existingStatus.rows[0].name, targetStatusId, migratedCount: inUseCount },
     })
     res.status(204).end()

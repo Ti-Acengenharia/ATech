@@ -186,7 +186,7 @@ export default function CvcrmProgrammingSyncSettings() {
         kind: 'success',
         text:
           res.clearedItemsCount > 0
-            ? `Fila zerada com sucesso: ${res.clearedItemsCount} programação(ões) de ${res.clearedTicketsCount} chamado(s) foram marcadas como ignoradas (nenhum comentário foi enviado ao CVCRM).`
+            ? `Fila zerada com sucesso: ${res.clearedItemsCount} ${res.clearedItemsCount === 1 ? 'programação' : 'programações'} de ${res.clearedTicketsCount} ${res.clearedTicketsCount === 1 ? 'chamado' : 'chamados'} ${res.clearedItemsCount === 1 ? 'foi marcada como ignorada' : 'foram marcadas como ignoradas'} (nenhum comentário foi enviado ao CVCRM).`
             : 'A fila já estava vazia.',
       })
     } catch (err) {
@@ -394,7 +394,7 @@ export default function CvcrmProgrammingSyncSettings() {
           <div className="cvcrm-prog-sync-confirm-copy">
             <CircleAlert size={18} />
             <div>
-              <strong>Existem {data.pendingTicketsCount} chamado(s) ({data.pendingItemsCount} programação(ões)) acumulados na fila</strong>
+              <strong>{data.pendingTicketsCount === 1 ? 'Existe 1 chamado' : `Existem ${data.pendingTicketsCount} chamados`} ({data.pendingItemsCount} {data.pendingItemsCount === 1 ? 'programação' : 'programações'}) {data.pendingTicketsCount === 1 ? 'acumulado' : 'acumulados'} na fila</strong>
               <p>
                 Como deseja ativar a sincronização automática? Você pode ignorar o passado e começar limpo a partir de hoje,
                 ou manter a fila atual para enviar tudo no próximo disparo.
@@ -492,7 +492,7 @@ export default function CvcrmProgrammingSyncSettings() {
           <strong className={data.pendingTicketsCount > 0 ? 'has-pending' : ''}>
             {data.pendingTicketsCount === 0
               ? 'Nenhuma pendência (tudo sincronizado)'
-              : `${data.pendingTicketsCount} chamado(s) (${data.pendingItemsCount} programação(ões) aguardando envio)`}
+              : `${data.pendingTicketsCount} ${data.pendingTicketsCount === 1 ? 'chamado' : 'chamados'} (${data.pendingItemsCount} ${data.pendingItemsCount === 1 ? 'programação' : 'programações'} aguardando envio)`}
           </strong>
           {data.syncFromDate && (
             <small>

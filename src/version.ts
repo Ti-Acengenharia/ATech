@@ -25,7 +25,7 @@ export const APP_VERSION_HISTORY: VersionRelease[] = [
           'Tela de conferência e assinatura do Termo de Finalização onde o cliente lê integralmente a declaração e as atividades realizadas antes de assinar digitalmente, com envio automático ao Construtor de Vendas (CVCRM) na mensagem "Segue o termo de finalização assinado em DATA_ASSINATURA." e controle administrativo de visibilidade (Privado ou Público).',
           'Módulo completo de Manutenções (Periódicas e Corretivas): cadastro de planos periódicos (dias, meses ou anos, com recálculo automático da próxima data prevista ao editar a periodicidade) e registros corretivos pontuais (sem periodicidade), histórico de execuções com múltiplas evidências (fotos por câmera/galeria e PDFs) e alertas automáticos por e-mail configuráveis no painel Admin (antecedência em dias, destinatários e SMTP criptografado).',
           'Perfis de Acesso por Área (Assistência Técnica e Pós-Obra): atribuição de um ou ambos os perfis por usuário, direcionando automaticamente a tela inicial, colaboradores e programação, além da personalização independente do indicador de chamados ativos para cada perfil.',
-          'Programação multi-chamados na mesma unidade: criação, edição, cancelamento, reagendamento e reativação liberados sem falso conflito quando os chamados pertencem à mesma unidade no mesmo horário.',
+          'Programação multichamados na mesma unidade: criação, edição, cancelamento, reagendamento e reativação liberados sem falso conflito quando os chamados pertencem à mesma unidade no mesmo horário.',
           'Conclusão sincronizada de equipe na Programação: ao marcar como realizada a atividade de um colaborador, os demais colegas escalados no mesmo chamado, data e horário também são marcados como concluídos automaticamente.',
           'Protocolo clicável e exibição da Equipe diretamente na tela de Programação (Visão Diária, Visão Semanal e Busca Global), abrindo o chamado em nova guia e listando os colegas no formato Nome (Função).',
           'Evolução de Processos Jurídicos: arquivamento/desarquivamento de processos (com exclusão definitiva restrita a administradores), edição de cores e reordenação de etapas (desktop e mobile) e Dashboard Jurídico com drill-down e exportação em PDF.',
@@ -43,7 +43,7 @@ export const APP_VERSION_HISTORY: VersionRelease[] = [
       {
         category: 'Infraestrutura & VPS',
         items: [
-          'Migrações 069 a 074 aplicadas: centro de custo e programação multi-chamados (069), arquivamento de processos jurídicos (070), perfis de acesso por área (071), módulo de manutenções preventivas e alertas SMTP (072), suporte a manutenções corretivas pontuais (073) e rascunhos automáticos do Termo de Finalização (074).',
+          'Migrações 069 a 074 aplicadas: centro de custo e programação multichamados (069), arquivamento de processos jurídicos (070), perfis de acesso por área (071), módulo de manutenções preventivas e alertas SMTP (072), suporte a manutenções corretivas pontuais (073) e rascunhos automáticos do Termo de Finalização (074).',
         ],
       },
     ],
@@ -116,11 +116,11 @@ export const APP_VERSION_HISTORY: VersionRelease[] = [
         category: 'Design & UX',
         items: [
           'Redesign Compacto do Quadro Kanban de Chamados e Modal Animado de Filtros: transformação do painel de filtros em botão dedicado ao lado de "Novo chamado por protocolo", cartões enxutos com destaque para Empreendimento/Bloco/Unidade e nome do cliente visível sem desfoque (mantendo apenas o telefone protegido), cabeçalhos de coluna fixos (sticky) com identidade de cor da etapa ao rolar a página, nivelamento uniforme da altura das colunas, barra de rolagem horizontal fixa no rodapé e rolagem direta dentro da coluna ao clicar em "Carregar mais".',
-          'Otimização Multi-Abas do LiveSync (Web Locks API + BroadcastChannel): compartilhamento de uma única conexão SSE entre todas as guias abertas do navegador, eliminando o bloqueio de carregamento ao abrir múltiplos chamados em novas abas.',
+          'Otimização Multiabas do LiveSync (Web Locks API + BroadcastChannel): compartilhamento de uma única conexão SSE entre todas as guias abertas do navegador, eliminando o bloqueio de carregamento ao abrir múltiplos chamados em novas abas.',
           'Destaque visual padronizado em vermelho para atividades canceladas na Programação (Visão Diária e Visão Semanal), dentro dos Chamados e na exportação de relatórios PDF, exibindo badge "[CANCELADA]", categoria e justificativa do cancelamento.',
           'Experiência de visualização de mídia responsiva e adaptada para smartphones e tablets: enquadramento maximizado automático ao tamanho da tela, travamento de scroll de fundo, navegação por arraste horizontal (swipe) e zoom por duplo toque.',
           'Alternador de modo de visualização na barra superior da Programação (Visão Diária vs. Visão Semanal por Colaborador) com barra de chips dos colaboradores selecionados e layout responsivo adaptado para desktop e dispositivos móveis.',
-          'Aprimoramento tipográfico e de espaçamento no seletor multi-escolha pesquisável (SearchableMultiSelect), exibindo nome e cargo/meta de colaboradores com quebra de linha fluida sem sobreposição.',
+          'Aprimoramento tipográfico e de espaçamento no seletor de múltipla escolha pesquisável (SearchableMultiSelect), exibindo nome e cargo/meta de colaboradores com quebra de linha fluida sem sobreposição.',
           'Renomeação da seção "Subtarefas & Checklist" para "Tarefas" dentro dos chamados, padronizando a nomenclatura com o restante da plataforma.',
           'Correção definitiva do fluxo de navegação do botão "Voltar ao Kanban" dentro dos chamados, garantindo retorno consistente ao quadro ou lista de chamados sem redirecionamentos indevidos.',
           'Ajuste de layout e responsividade na caixa de opções de filtros da tela de Chamados e nos menus suspensos de seleção múltipla, impedindo que checkboxes e popovers ultrapassem os limites da caixa ou da tela.',
@@ -194,7 +194,7 @@ export const APP_VERSION_HISTORY: VersionRelease[] = [
           'Reestruturação completa do menu lateral em submenus agrupados (Início, Minhas atividades, Chamados, Processos Jurídicos, Administração e Configurações), com recolhimento animado e persistência no navegador.',
           'Renomeação da seção "Informações" para "Informações de empreendimentos".',
           'Barra de rolagem horizontal personalizada e suave no menu de abas internas dos Processos Jurídicos, com suporte a mouse wheel e flex-shrink, mantendo acesso a todas as seções mesmo com o menu lateral expandido.',
-          'Formatação monetária progressiva em tempo real nos campos "Valor da causa" e "Lançamentos financeiros": pontuação automática de milhares, suporte a centavos com vírgula ou teclado numérico (ponto), auto-completar de casas decimais ao sair do campo e sanitização de Ctrl+V.',
+          'Formatação monetária progressiva em tempo real nos campos "Valor da causa" e "Lançamentos financeiros": pontuação automática de milhares, suporte a centavos com vírgula ou teclado numérico (ponto), autocompletar de casas decimais ao sair do campo e sanitização de Ctrl+V.',
           'Atalhos de teclado e seleção automática do valor monetário ao focar no campo para digitação ágil.',
         ],
       },
@@ -206,7 +206,7 @@ export const APP_VERSION_HISTORY: VersionRelease[] = [
           'Tabelas de Resumo por Empreendimento e Situações do CVCRM com percentuais relativos calculados automaticamente (peso de clientes/condomínio e representatividade em relação ao total da construtora).',
           'Gráfico de Evolução Mensal exibindo por padrão o ano corrente com recurso interativo de drilldown para seleção e comparação de anos anteriores.',
           'Correção na seleção de permissões de usuários para a tela de "Unidades em estoque" na gestão de acessos.',
-          'Controle de visualização de botões sensíveis: botões de "Validação API" e "Sincronizar CV" agora ficam ocultos para usuários não-administradores, prevenindo requisições excessivas ao CVCRM sem bloquear a consulta de chamados.',
+          'Controle de visualização de botões sensíveis: botões de "Validação API" e "Sincronizar CV" agora ficam ocultos para usuários não administradores, prevenindo requisições excessivas ao CVCRM sem bloquear a consulta de chamados.',
         ],
       },
       {
@@ -343,7 +343,7 @@ export const APP_VERSION_HISTORY: VersionRelease[] = [
         category: 'Infraestrutura & VPS',
         items: [
           'Migração de banco de dados 051_calendar_and_working_hours.sql com tabelas dedicadas e sincronização de eventos LiveSync via SSE.',
-          'Otimização de consultas e índices no banco de dados (050_dashboard_performance_indexes.sql), acelerando o carregamento da Homepage de ~5s para tempos sub-segundo.',
+          'Otimização de consultas e índices no banco de dados (050_dashboard_performance_indexes.sql), acelerando o carregamento da Homepage de ~5s para tempos abaixo de 1 segundo.',
         ],
       },
     ],

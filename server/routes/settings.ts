@@ -388,7 +388,7 @@ router.post('/cvcrm-programming-sync/clear-pending', requireAdmin, async (req, r
       action: 'settings_update',
       resourceType: 'system_settings',
       resourceId: 'cvcrm_programming_comment_sync',
-      summary: `Descartou ${result.clearedItemsCount} programação(ões) pendente(s) (${result.clearedTicketsCount} chamado(s)) da fila de comentários do CVCRM sem enviar mensagens.`,
+      summary: `Descartou ${result.clearedItemsCount} ${result.clearedItemsCount === 1 ? 'programação pendente' : 'programações pendentes'} (${result.clearedTicketsCount} ${result.clearedTicketsCount === 1 ? 'chamado' : 'chamados'}) da fila de comentários do CVCRM sem enviar mensagens.`,
       metadata: {
         ...result,
         beforeDate: parsed.data.beforeDate ?? null,

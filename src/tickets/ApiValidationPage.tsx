@@ -393,7 +393,7 @@ export default function ApiValidationPage({ onGoToTickets }: { onGoToTickets?: (
             <KeyRound size={18} />
           </div>
           <div className="stat-card-copy">
-            <span className="stat-label">CREDENCIAS (.ENV)</span>
+            <span className="stat-label">CREDENCIAIS (.ENV)</span>
             <strong>{isConfigured ? 'Configuradas' : 'Incompletas'}</strong>
             <small>{isConfigured ? 'Subdomínio, e-mail e token OK' : 'Preencha subdomínio, e-mail e token'}</small>
           </div>

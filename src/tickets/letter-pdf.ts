@@ -215,7 +215,7 @@ export async function createTicketLettersPdf(tickets: LetterTicket[], startDate:
   y = drawWrapped(notification, 'Prezado(a),', margin, y, contentWidth, font, 10, color, 14) - 8
   y = drawWrapped(
     notification,
-    `Nós somos do setor de assistência técnica da construtora AC ENGENHARIA LTDA., CNPJ 13.358.072/0001-57 e gostaríamos de ressaltar que identificamos em nosso sistema a ausência da assinatura do termo de finalização do serviço, o qual já teve o atendimento realizado e concluído, do(s) protocolo(s) ${protocols.join(', ')}, de sub-assunto ${subsubjects.join('; ')}, registrado(s) no sistema de acompanhamento de chamados - Construtor de Vendas -. Com isso, realizamos contato telefônico na tentativa de agendarmos para recolher as assinaturas, porém não obtivemos sucesso.`,
+    `Nós somos do setor de assistência técnica da construtora AC ENGENHARIA LTDA., CNPJ 13.358.072/0001-57 e gostaríamos de ressaltar que identificamos em nosso sistema a ausência da assinatura do termo de finalização do serviço, o qual já teve o atendimento realizado e concluído, do(s) protocolo(s) ${protocols.join(', ')}, de subassunto ${subsubjects.join('; ')}, registrado(s) no sistema de acompanhamento de chamados - Construtor de Vendas -. Com isso, realizamos contato telefônico na tentativa de agendarmos para recolher as assinaturas, porém não obtivemos sucesso.`,
     margin, y, contentWidth, font, 10, color, 14,
   ) - 14
   y = drawWrapped(
@@ -225,7 +225,7 @@ export async function createTicketLettersPdf(tickets: LetterTicket[], startDate:
   ) - 10
   y = drawWrapped(
     notification,
-    'Após o prazo citado acima, estaremos recolhendo os termos na portaria. E em caso de não assinatura finalizaremos o chamado no construtor de vendas como realizado/concluído.',
+    'Após o prazo citado acima, estaremos recolhendo os termos na portaria. E, em caso de não assinatura, finalizaremos o chamado no Construtor de Vendas como realizado/concluído.',
     margin, y, contentWidth, font, 10, color, 14,
   ) - 10
   y = drawWrapped(

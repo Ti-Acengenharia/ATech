@@ -2705,7 +2705,7 @@ function TicketDetailPage({ ticket, tickets, currentUser, canCreateVisitTerms, c
         }
       } else {
         if (file.size > 5 * 1024 * 1024) {
-          throw new Error('Cada anexo não-imagem pode ter no máximo 5 MiB.')
+          throw new Error('Cada anexo que não seja imagem pode ter no máximo 5 MiB.')
         }
         const bytes = new Uint8Array(await file.arrayBuffer())
         let binary = ''
@@ -3094,7 +3094,7 @@ function TicketDetailPage({ ticket, tickets, currentUser, canCreateVisitTerms, c
                 <div className="ticket-section-heading">
                   <div>
                     <h2>Central de Comunicação & Arquivos CVCRM</h2>
-                    <p>{cvMessages.length} mensagem(ns) e {cvAttachments.length} anexo(s) sincronizados do CVCRM.</p>
+                    <p>{cvMessages.length} {cvMessages.length === 1 ? 'mensagem' : 'mensagens'} e {cvAttachments.length} {cvAttachments.length === 1 ? 'anexo' : 'anexos'} sincronizados do CVCRM.</p>
                   </div>
                 </div>
                 {cvMessages.length ? (

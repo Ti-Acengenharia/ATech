@@ -379,7 +379,8 @@ export default function SiengeStockPanel({ isAdmin, collaborators }: { isAdmin: 
       })
       const completed = result.results.filter((center) => center.error === null)
       const failed = result.results.find((center) => center.error !== null)
-      const summary = `${completed.length} centro(s) sincronizado(s), ${completed.reduce((sum, center) => sum + (center.itemCount ?? 0), 0)} item(ns).`
+      const totalSyncedItems = completed.reduce((sum, center) => sum + (center.itemCount ?? 0), 0)
+      const summary = `${completed.length} ${completed.length === 1 ? 'centro sincronizado' : 'centros sincronizados'}, ${totalSyncedItems} ${totalSyncedItems === 1 ? 'item' : 'itens'}.`
       setNotice(failed
         ? { kind: 'error', text: `${summary} Falha no centro ${failed.costCenterId}: ${failed.error}${result.notAttemptedCenterIds.length ? ` Não iniciados: ${result.notAttemptedCenterIds.join(', ')}.` : ''}` }
         : { kind: 'success', text: summary })
@@ -698,7 +699,7 @@ export default function SiengeStockPanel({ isAdmin, collaborators }: { isAdmin: 
         <p>Confira cada operação no Sienge antes de marcar seu resultado. Não reenvie uma operação com resultado incerto.</p>
         {unresolvedMovements.map((movement) => <article key={movement.id}>
           <div>
-            <strong>#{movement.id} · {movement.operationType === 'transfer' ? 'Transferência' : movement.operationType === 'epi_delivery' ? 'Entrega de EPI' : movement.operationType === 'uniform_delivery' ? 'Entrega de fardamento' : 'Baixa'} · {movement.itemCount || 1} item(ns)</strong>
+            <strong>#{movement.id} · {movement.operationType === 'transfer' ? 'Transferência' : movement.operationType === 'epi_delivery' ? 'Entrega de EPI' : movement.operationType === 'uniform_delivery' ? 'Entrega de fardamento' : 'Baixa'} · {movement.itemCount || 1} {(movement.itemCount || 1) === 1 ? 'item' : 'itens'}</strong>
             <small>Item de referência: resourceId {movement.resourceId} · {movement.quantity} {movement.unitOfMeasure} · centro {movement.costCenterId}{movement.destinationCostCenterId ? ` → centro ${movement.destinationCostCenterId}` : ''} · {movement.actorName} · {new Date(movement.createdAt).toLocaleString('pt-BR')}</small>
             {movement.errorMessage && <small className="sienge-unresolved-error">{movement.errorMessage}</small>}
           </div>
@@ -765,7 +766,7 @@ export default function SiengeStockPanel({ isAdmin, collaborators }: { isAdmin: 
       </div>
 
       {selectedItems.length > 0 && <div className="sienge-batch-toolbar">
-        <span>{selectedItems.length} item(ns) selecionado(s){selectionHasMixedCenters ? ' · selecione itens de um único centro' : ` · centro ${selectedItems[0].costCenterId}`}</span>
+        <span>{selectedItems.length} {selectedItems.length === 1 ? 'item selecionado' : 'itens selecionados'}{selectionHasMixedCenters ? ' · selecione itens de um único centro' : ` · centro ${selectedItems[0].costCenterId}`}</span>
         <div>
           <button type="button" className="secondary-button" disabled={busy || selectionHasMixedCenters} onClick={() => beginOperation('issue', selectedItems)}><PackageCheck size={14} /> Baixa em lote</button>
           <button type="button" className="secondary-button" disabled={busy || selectionHasMixedCenters} onClick={() => beginOperation('transfer', selectedItems)}><ArrowLeftRight size={14} /> Transferir em lote</button>
@@ -815,7 +816,7 @@ export default function SiengeStockPanel({ isAdmin, collaborators }: { isAdmin: 
         </table>
       </div>
       <div className="sienge-stock-pagination">
-        <span>{stockPage.total ? `${stockPage.offset + 1}–${Math.min(stockPage.offset + stockPage.limit, stockPage.total)} de ${stockPage.total} item(ns)` : '0 itens'}</span>
+        <span>{stockPage.total ? `${stockPage.offset + 1}–${Math.min(stockPage.offset + stockPage.limit, stockPage.total)} de ${stockPage.total} ${stockPage.total === 1 ? 'item' : 'itens'}` : '0 itens'}</span>
         <div>
           <button type="button" className="secondary-button" disabled={busy || stockPage.offset === 0} onClick={() => void changePage(Math.max(0, stockPage.offset - PAGE_SIZE))}><ChevronLeft size={15} /> Anterior</button>
           <button type="button" className="secondary-button" disabled={busy || stockPage.offset + stockPage.limit >= stockPage.total} onClick={() => void changePage(stockPage.offset + PAGE_SIZE)}>Próxima <ChevronRight size={15} /></button>
@@ -825,11 +826,11 @@ export default function SiengeStockPanel({ isAdmin, collaborators }: { isAdmin: 
       {operation && <div className="sienge-movement-backdrop" role="presentation">
         <section className="sienge-movement-dialog" role="dialog" aria-modal="true" aria-labelledby="sienge-movement-title">
           <header><div><span className="eyebrow">MOVIMENTO DIRETO NO SIENGE</span><h3 id="sienge-movement-title">{operation.type === 'issue' ? 'Baixa de estoque' : operation.type === 'transfer' ? 'Transferência entre centros' : 'Entrega de EPI'}</h3>
-            <p>{operationLines.length} item(ns) · centro de origem {operationLines[0]?.item.costCenterId}</p></div>
+            <p>{operationLines.length} {operationLines.length === 1 ? 'item' : 'itens'} · centro de origem {operationLines[0]?.item.costCenterId}</p></div>
             <button className="sienge-close" type="button" onClick={() => setOperation(null)} aria-label="Fechar">×</button>
           </header>
           <form onSubmit={(event) => void submitMovement(event)}>
-            <div className="sienge-movement-summary"><strong>Movimentação em lote · {operationLines.length} item(ns)</strong><span>A consulta automática de apropriações, quando disponível, e o envio são chamadas separadas da cota. O saldo será atualizado após nova sincronização.</span></div>
+            <div className="sienge-movement-summary"><strong>Movimentação em lote · {operationLines.length} {operationLines.length === 1 ? 'item' : 'itens'}</strong><span>A consulta automática de apropriações, quando disponível, e o envio são chamadas separadas da cota. O saldo será atualizado após nova sincronização.</span></div>
             <div className="sienge-movement-fields">
               <label><span>Data do movimento *</span><input type="date" value={transactionDate} onChange={(event) => setTransactionDate(event.target.value)} required /></label>
             </div>

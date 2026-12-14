@@ -336,7 +336,7 @@ export async function runMaintenanceAlerts(
       ? `<span style="color:#b91c1c;font-weight:700;">Atrasada (${Math.abs(p.days_until_due)}d)</span>`
       : p.days_until_due === 0
         ? `<span style="color:#b45309;font-weight:700;">Vence hoje</span>`
-        : `<span style="color:#b45309;font-weight:700;">Faltam ${p.days_until_due} dia(s)</span>`
+        : `<span style="color:#b45309;font-weight:700;">${p.days_until_due === 1 ? 'Falta 1 dia' : `Faltam ${p.days_until_due} dias`}</span>`
     return `
       <tr>
         <td style="padding:10px;border-bottom:1px solid #e2e8f0;">
@@ -363,7 +363,7 @@ export async function runMaintenanceAlerts(
   await transporter.sendMail({
     from,
     to: allRecipients.join(', '),
-    subject: `[ATech] Aviso de Manutenção Preventiva (${plans.length} item(ns) próximo(s) ou atrasado(s))`,
+    subject: `[ATech] Aviso de Manutenção Preventiva (${plans.length} ${plans.length === 1 ? 'item próximo ou atrasado' : 'itens próximos ou atrasados'})`,
     html: `
       <div style="font-family: Arial, sans-serif; color: #0f172a; max-width: 720px; margin: 0 auto; border: 1px solid #dbe5f0; border-radius: 12px; overflow: hidden;">
         <div style="background: #0f3d66; color: #ffffff; padding: 18px 22px;">
@@ -397,7 +397,7 @@ export async function runMaintenanceAlerts(
     [plans.map((p) => Number(p.id))],
   )
 
-  const msg = `Alerta enviado para ${settings.recipientEmails.length} destinatário(s) com ${plans.length} manutenção(ões).`
+  const msg = `Alerta enviado para ${settings.recipientEmails.length} ${settings.recipientEmails.length === 1 ? 'destinatário' : 'destinatários'} com ${plans.length} ${plans.length === 1 ? 'manutenção' : 'manutenções'}.`
   await updateLastRun(settings, todayIso, msg)
 
   if (actor) {
